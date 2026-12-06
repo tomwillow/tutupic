@@ -1,0 +1,22 @@
+# ===== 运行时挂载数据（不进版本控制，目录结构用 .gitkeep 保留）=====
+data/tutupic.db
+data/tutupic.db-shm
+data/tutupic.db-wal
+data/cache/
+data/trash/
+config/config.json
+
+# ===== 构建产物 =====
+backend/tutupic-server
+frontend/dist/
+frontend/node_modules/
+
+# ===== 日志 / 进程临时文件 =====
+scripts/server.log
+scripts/server.pid
+scripts/scptest.txt
+
+# ===== 编辑器 / 系统 =====
+.DS_Store
+Thumbs.db
+*.swp
