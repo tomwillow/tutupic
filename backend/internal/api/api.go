@@ -19,7 +19,8 @@ import (
 )
 
 type Server struct {
-	Scanner *scanner.Scanner
+	Scanner   *scanner.Scanner
+	PromoteCh chan struct{} // 插队信号：worker 收到后立即切到高优先级任务
 }
 
 func (s *Server) Router() *gin.Engine {
@@ -35,6 +36,7 @@ func (s *Server) Router() *gin.Engine {
 	r.GET("/api/video", s.video)
 	r.GET("/api/detail", s.detail)
 	r.GET("/api/stats", s.stats)
+	r.POST("/api/tasks/promote", s.promoteTasks)
 
 	// 上传
 	r.POST("/api/upload/check", s.uploadCheck)
@@ -255,6 +257,35 @@ func (s *Server) stats(c *gin.Context) {
 		m["cr2_tool"] = 1
 	}
 	c.JSON(200, m)
+}
+
+// promoteTasks 把当前可见的一批缩略图任务插队到最高优先级，并通知 worker 打断当前任务立即切换。
+func (s *Server) promoteTasks(c *gin.Context) {
+	var body struct {
+		Paths []string `json:"paths"`
+	}
+	if err := c.ShouldBindJSON(&body); err != nil {
+		c.JSON(400, gin.H{"error": err.Error()})
+		return
+	}
+	// 防御：限制单次插队数量，避免被恶意/误传刷爆队列
+	if len(body.Paths) > 500 {
+		body.Paths = body.Paths[:500]
+	}
+	const highPriority = 100
+	n, err := db.PromoteTasks(body.Paths, highPriority)
+	if err != nil {
+		c.JSON(500, gin.H{"error": err.Error()})
+		return
+	}
+	if n > 0 && s.PromoteCh != nil {
+		// 非阻塞发送：已有待处理的信号就不重复发
+		select {
+		case s.PromoteCh <- struct{}{}:
+		default:
+		}
+	}
+	c.JSON(200, gin.H{"promoted": n})
 }
 
 // ---- 辅助 ----

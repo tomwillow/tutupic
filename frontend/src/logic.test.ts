@@ -1,0 +1,183 @@
+import { describe, it, expect } from 'vitest'
+import {
+  resolveSwipe, isTap, groupByDate, parseState, buildQuery, defaultState, visibleRange,
+  trackTransform, loadScrollTop, shouldQueueReload, canLoadMore, overscrollReveal, isAtBottom,
+  type ViewState,
+} from './logic'
+
+describe('resolveSwipe', () => {
+  it('左滑下一张，右滑上一张', () => {
+    expect(resolveSwipe(-80, 5, 1)).toBe('next')
+    expect(resolveSwipe(80, 5, 1)).toBe('prev')
+  })
+  it('位移不足不切', () => {
+    expect(resolveSwipe(-30, 5, 1)).toBe('none')
+    expect(resolveSwipe(0, 0, 1)).toBe('none')
+  })
+  it('垂直为主不切', () => {
+    expect(resolveSwipe(-60, 80, 1)).toBe('none')
+  })
+  it('放大态不切', () => {
+    expect(resolveSwipe(-100, 0, 2)).toBe('none')
+  })
+  it('自定义阈值', () => {
+    expect(resolveSwipe(-40, 0, 1, 30)).toBe('next')
+    expect(resolveSwipe(-40, 0, 1, 50)).toBe('none')
+  })
+})
+
+describe('isTap', () => {
+  it('短距短时是单击', () => {
+    expect(isTap(3, 4, 120)).toBe(true)
+  })
+  it('拖动不是单击', () => {
+    expect(isTap(30, 0, 120)).toBe(false)
+    expect(isTap(3, 40, 120)).toBe(false)
+  })
+  it('长按不是单击', () => {
+    expect(isTap(3, 4, 500)).toBe(false)
+  })
+})
+
+describe('groupByDate', () => {
+  it('按本地日期分组', () => {
+    // 2024-01-02 10:00 UTC 和 2024-01-02 11:00 UTC → 同一天（UTC 环境下）
+    const items = [
+      { taken_at: 1704189600, name: 'a' },
+      { taken_at: 1704193200, name: 'b' },
+      { taken_at: 0, name: 'epoch' },
+    ]
+    const groups = groupByDate(items)
+    expect(groups.length).toBeGreaterThanOrEqual(2)
+    const a = groups.find(g => g.list.some(x => x.name === 'a'))!
+    const b = groups.find(g => g.list.some(x => x.name === 'b'))!
+    expect(a.date).toBe(b.date) // 同一天同组
+    expect(a.list.length).toBe(2)
+  })
+  it('空数组返回空', () => {
+    expect(groupByDate([])).toEqual([])
+  })
+})
+
+describe('URL state', () => {
+  it('解析缺省', () => {
+    expect(parseState('')).toEqual(defaultState)
+  })
+  it('解析完整', () => {
+    const s = parseState('?tab=file&cat=2026&dir=a%2Fb&view=x.jpg&upload=1&trash=1')
+    expect(s.tab).toBe('file')
+    expect(s.category).toBe('2026')
+    expect(s.dir).toBe('a/b')
+    expect(s.view).toBe('x.jpg')
+    expect(s.upload).toBe(true)
+    expect(s.trash).toBe(true)
+  })
+  it('非法 tab 回落 photo', () => {
+    expect(parseState('?tab=hack').tab).toBe('photo')
+  })
+  it('序列化省略缺省', () => {
+    expect(buildQuery(defaultState)).toBe('')
+  })
+  it('序列化往返一致', () => {
+    const s: ViewState = { tab: 'file', category: '2026', dir: 'a/b', view: '', upload: false, trash: false }
+    expect(parseState(buildQuery(s))).toEqual(s)
+  })
+  it('view 状态进入 URL', () => {
+    const s: ViewState = { ...defaultState, view: '2016/x.jpg' }
+    const q = buildQuery(s)
+    expect(q).toContain('view=')
+    expect(parseState(q).view).toBe('2016/x.jpg')
+  })
+})
+
+describe('visibleRange', () => {
+  it('顶部范围含 buffer', () => {
+    const r = visibleRange(0, 800, 100, 1000, 2)
+    expect(r.start).toBe(0)
+    expect(r.end).toBe(12) // 8 视口行 + 上下各 2 buffer
+  })
+  it('滚动中段窗口前移', () => {
+    const r = visibleRange(5000, 800, 100, 1000, 2)
+    expect(r.start).toBe(48)
+    expect(r.end).toBe(60)
+  })
+  it('不超过总数', () => {
+    const r = visibleRange(999999, 800, 100, 1000, 2)
+    expect(r.end).toBe(1000)
+    expect(r.start).toBeLessThanOrEqual(r.end)
+  })
+  it('空列表', () => {
+    expect(visibleRange(0, 800, 100, 0)).toEqual({ start: 0, end: 0 })
+  })
+})
+
+// === 回归测试：修复前应先 FAIL，修复后 PASS ===
+
+describe('trackTransform（BUG1：图片点进去空白）', () => {
+  it('当前图恒在中间，基准偏移固定 -100%，与列表 idx 无关', () => {
+    // DSCF0091 位于 index=3。修复前的 -idx*100% 会得到 -300%，轨道只有 3 张 → 空白
+    for (const idx of [0, 1, 3, 5, 100]) {
+      const s = trackTransform(idx, 0, false)
+      expect(s.transform, `idx=${idx}`).toBe('translateX(calc(-100% + 0px))')
+    }
+  })
+  it('跟手位移叠加到 -100% 基准，拖动时无过渡', () => {
+    const s = trackTransform(3, 45, true)
+    expect(s.transform).toBe('translateX(calc(-100% + 45px))')
+    expect(s.transition).toBe('none')
+  })
+  it('松手后恢复过渡', () => {
+    expect(trackTransform(3, 0, false).transition).toContain('transform')
+  })
+})
+
+describe('loadScrollTop（BUG2：自动加载失效）', () => {
+  it('增量加载保持当前滚动位置，不回顶', () => {
+    expect(loadScrollTop(false, 3200)).toBe(3200)
+  })
+  it('仅重置加载回顶', () => {
+    expect(loadScrollTop(true, 3200)).toBe(0)
+  })
+})
+
+describe('shouldQueueReload（BUG3：切换分类被吞）', () => {
+  it('加载中切换分类需排队重载', () => {
+    expect(shouldQueueReload(true, true)).toBe(true)
+  })
+  it('加载中的增量加载不需排队重载', () => {
+    expect(shouldQueueReload(true, false)).toBe(false)
+  })
+  it('空闲时切换分类立即执行，无需排队', () => {
+    expect(shouldQueueReload(false, true)).toBe(false)
+  })
+})
+
+describe('canLoadMore', () => {
+  it('有更多且空闲时可加载', () => {
+    expect(canLoadMore(300, 1000, false)).toBe(true)
+  })
+  it('加载中或已到底不可加载', () => {
+    expect(canLoadMore(300, 1000, true)).toBe(false)
+    expect(canLoadMore(1000, 1000, false)).toBe(false)
+  })
+})
+
+describe('overscrollReveal（BUG4：触底拖拽条）', () => {
+  it('向下拖不露出', () => {
+    expect(overscrollReveal(100, 200)).toBe(0)
+  })
+  it('向上拖露出，随位移增长并受 max 限制', () => {
+    expect(overscrollReveal(200, 160)).toBe(40)
+    expect(overscrollReveal(200, 50, 72)).toBe(72)
+  })
+})
+
+describe('isAtBottom（触底判定）', () => {
+  it('未到底返回 false', () => {
+    expect(isAtBottom(0, 800, 3000)).toBe(false)
+  })
+  it('到底返回 true（含容差）', () => {
+    expect(isAtBottom(2200, 800, 3000)).toBe(true) // 正好
+    expect(isAtBottom(2198, 800, 3000)).toBe(true) // 容差内
+  })
+})

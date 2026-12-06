@@ -42,7 +42,8 @@ func main() {
 	db.CleanDoneTasks()
 
 	s := scanner.New()
-	srv := &api.Server{Scanner: s}
+	promoteCh := make(chan struct{}, 1)
+	srv := &api.Server{Scanner: s, PromoteCh: promoteCh}
 
 	// 启动即时入队缩略图任务：缓存文件已存在则直接补标状态、不再入队，避免重启时任务堆积
 	enqueue := func(a *db.Asset) {
@@ -93,28 +94,44 @@ func main() {
 		}
 	}()
 
-	// 缩略图任务 worker（单并发，优先级由队列表保证）
+	// 缩略图任务 worker（单并发，优先级由队列表保证；收到插队信号会打断当前任务立即切高优先级）
+	// 打断实现：Generate 在独立 goroutine 跑并自行收尾写缓存；主循环 select 等完成或插队信号。
+	// 收到插队信号时不等待当前 goroutine（它后台跑完、缓存不浪费），立即进入下一轮取更高优先级任务。
 	go func() {
 		for {
-			t, err := db.NextTask()
+			t, err := db.ClaimTask()
 			if err != nil {
-				time.Sleep(2 * time.Second)
+				time.Sleep(500 * time.Millisecond)
 				continue
 			}
-			switch t.Type {
-			case "thumb":
-				a, err := db.GetByPath(t.Target)
+			done := make(chan struct{}, 1)
+			go func(taskID int64, typ, target string) {
+				defer func() { done <- struct{}{} }()
+				if typ != "thumb" {
+					db.FinishRunningTask(taskID, true, "unknown task type")
+					return
+				}
+				a, err := db.GetByPath(target)
 				if err != nil {
-					db.FinishTask(t.ID, true, "asset not found")
-					continue
+					db.FinishRunningTask(taskID, true, "asset not found")
+					return
 				}
 				if _, err := thumb.Generate(a); err != nil {
 					db.SetThumbStatus(a.ID, 2)
-					db.FinishTask(t.ID, true, err.Error())
+					db.FinishRunningTask(taskID, true, err.Error())
 				} else {
 					db.SetThumbStatus(a.ID, 1)
-					db.FinishTask(t.ID, false, "")
+					db.FinishRunningTask(taskID, false, "")
 				}
+			}(t.ID, t.Type, t.Target)
+
+			// 等当前任务完成；若插队信号先到，立即跳过去取高优先级任务
+			select {
+			case <-done:
+				// 正常完成
+			case <-promoteCh:
+				// 插队：不等待，goroutine 自行收尾；下一轮 ClaimTask 会取到刚提权的任务
+				log.Printf("[worker] 收到插队信号，切到高优先级任务")
 			}
 		}
 	}()

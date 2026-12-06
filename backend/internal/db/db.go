@@ -192,6 +192,89 @@ func Enqueue(typ, target string, priority int) error {
 	return err
 }
 
+// PromoteTasks 把指定路径的 pending 任务优先级顶到 priority（幂等）。
+// 已在生成中（status='running'）或已完成的任务不动。返回本次实际提升的数量。
+// 用于切换相册/目录时让当前可见的缩略图插队优先执行。
+func PromoteTasks(paths []string, priority int) (int, error) {
+	if len(paths) == 0 {
+		return 0, nil
+	}
+	total := 0
+	// 分批，避免单条 SQL 参数过多（SQLite 默认上限 999）
+	const batch = 400
+	for start := 0; start < len(paths); start += batch {
+		end := start + batch
+		if end > len(paths) {
+			end = len(paths)
+		}
+		chunk := paths[start:end]
+		placeholders := make([]string, len(chunk))
+		// 参数顺序须与 SQL 占位符一致：SET priority=? → IN(target...) → priority < ?
+		args := make([]interface{}, 0, len(chunk)+2)
+		args = append(args, priority)
+		for i, p := range chunk {
+			placeholders[i] = "?"
+			args = append(args, p)
+		}
+		args = append(args, priority)
+		q := `UPDATE tasks SET priority=? WHERE status='pending' AND type='thumb' AND target IN (` +
+			strings.Join(placeholders, ",") + `) AND priority < ?`
+		res, err := DB.Exec(q, args...)
+		if err != nil {
+			return total, err
+		}
+		n, _ := res.RowsAffected()
+		total += int(n)
+	}
+	return total, nil
+}
+
+// RequeueTask 把任务退回 pending（worker 被打断时用），保持其优先级。
+func RequeueTask(id int64) error {
+	_, err := DB.Exec(`UPDATE tasks SET status='pending' WHERE id=?`, id)
+	return err
+}
+
+// ClaimTask 取任务并原子标记为 running，避免多个 worker 取到同一个（当前单并发，但为打断机制预留）。
+func ClaimTask() (*struct {
+	ID     int64
+	Type   string
+	Target string
+}, error) {
+	tx, err := DB.Begin()
+	if err != nil {
+		return nil, err
+	}
+	defer tx.Rollback()
+	t := &struct {
+		ID     int64
+		Type   string
+		Target string
+	}{}
+	err = tx.QueryRow(`SELECT id,type,target FROM tasks WHERE status='pending'
+		ORDER BY priority DESC, id ASC LIMIT 1`).Scan(&t.ID, &t.Type, &t.Target)
+	if err != nil {
+		return nil, err
+	}
+	if _, err := tx.Exec(`UPDATE tasks SET status='running' WHERE id=?`, t.ID); err != nil {
+		return nil, err
+	}
+	if err := tx.Commit(); err != nil {
+		return nil, err
+	}
+	return t, nil
+}
+
+// FinishRunningTask 结束 running 任务。
+func FinishRunningTask(id int64, failed bool, errMsg string) error {
+	status := "done"
+	if failed {
+		status = "failed"
+	}
+	_, err := DB.Exec(`UPDATE tasks SET status=?, error=? WHERE id=?`, status, errMsg, id)
+	return err
+}
+
 // CleanDoneTasks 清理已完成/失败的任务记录，防止队列表无限膨胀。
 func CleanDoneTasks() error {
 	_, err := DB.Exec(`DELETE FROM tasks WHERE status IN ('done','failed')`)
