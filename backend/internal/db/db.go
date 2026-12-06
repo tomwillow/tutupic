@@ -1,0 +1,273 @@
+package db
+
+import (
+	"database/sql"
+	"fmt"
+	"os"
+	"path/filepath"
+	"strings"
+	"time"
+
+	_ "github.com/mattn/go-sqlite3"
+)
+
+var DB *sql.DB
+
+// Asset 是媒体库的一条记录。
+type Asset struct {
+	ID          int64
+	Path        string // 相对 PhotosRoot 的路径，FS 真相的锚点
+	SHA256      string
+	TakenAt     int64  // EXIF 拍摄时间（unix秒），缺失时为 mtime
+	Mtime       int64
+	Width       int
+	Height      int
+	MediaType   string // image / video / cr2
+	SizeBytes   int64
+	ExifJSON    string
+	ThumbStatus int    // 0 待生成 1 已生成 2 失败
+	IndexedAt   int64
+}
+
+func Open(path string) error {
+	if err := os.MkdirAll(filepath.Dir(path), 0755); err != nil {
+		return err
+	}
+	var err error
+	DB, err = sql.Open("sqlite3", path+"?_journal_mode=WAL&_busy_timeout=5000")
+	if err != nil {
+		return err
+	}
+	if err := DB.Ping(); err != nil {
+		return err
+	}
+	return migrate()
+}
+
+func migrate() error {
+	stmts := []string{
+		`CREATE TABLE IF NOT EXISTS assets (
+			id INTEGER PRIMARY KEY AUTOINCREMENT,
+			path TEXT NOT NULL UNIQUE,
+			sha256 TEXT NOT NULL DEFAULT '',
+			taken_at INTEGER NOT NULL DEFAULT 0,
+			mtime INTEGER NOT NULL DEFAULT 0,
+			width INTEGER NOT NULL DEFAULT 0,
+			height INTEGER NOT NULL DEFAULT 0,
+			media_type TEXT NOT NULL DEFAULT '',
+			size_bytes INTEGER NOT NULL DEFAULT 0,
+			exif_json TEXT NOT NULL DEFAULT '{}',
+			thumb_status INTEGER NOT NULL DEFAULT 0,
+			indexed_at INTEGER NOT NULL DEFAULT 0
+		)`,
+		`CREATE INDEX IF NOT EXISTS idx_assets_taken ON assets(taken_at)`,
+		`CREATE INDEX IF NOT EXISTS idx_assets_sha ON assets(sha256)`,
+		`CREATE TABLE IF NOT EXISTS tasks (
+			id INTEGER PRIMARY KEY AUTOINCREMENT,
+			type TEXT NOT NULL,
+			target TEXT NOT NULL,
+			status TEXT NOT NULL DEFAULT 'pending',
+			priority INTEGER NOT NULL DEFAULT 0,
+			error TEXT NOT NULL DEFAULT '',
+			created_at INTEGER NOT NULL DEFAULT 0
+		)`,
+		`CREATE INDEX IF NOT EXISTS idx_tasks_status ON tasks(status, priority)`,
+	}
+	for _, s := range stmts {
+		if _, err := DB.Exec(s); err != nil {
+			return fmt.Errorf("migrate: %w", err)
+		}
+	}
+	return nil
+}
+
+// UpsertAsset 插入或更新一条资产（扫描时用）。
+func UpsertAsset(a *Asset) error {
+	_, err := DB.Exec(`INSERT INTO assets
+		(path, sha256, taken_at, mtime, width, height, media_type, size_bytes, exif_json, thumb_status, indexed_at)
+		VALUES (?,?,?,?,?,?,?,?,?,?,?)
+		ON CONFLICT(path) DO UPDATE SET
+			sha256=excluded.sha256, taken_at=excluded.taken_at, mtime=excluded.mtime,
+			width=excluded.width, height=excluded.height, media_type=excluded.media_type,
+			size_bytes=excluded.size_bytes, exif_json=excluded.exif_json,
+			indexed_at=excluded.indexed_at`,
+		a.Path, a.SHA256, a.TakenAt, a.Mtime, a.Width, a.Height,
+		a.MediaType, a.SizeBytes, a.ExifJSON, a.ThumbStatus, a.IndexedAt)
+	return err
+}
+
+// DeleteByPath 删除一条索引（文件被外部删除时）。
+func DeleteByPath(rel string) error {
+	_, err := DB.Exec(`DELETE FROM assets WHERE path=?`, rel)
+	return err
+}
+
+// GetByPath 按相对路径取资产。
+func GetByPath(rel string) (*Asset, error) {
+	a := &Asset{}
+	err := DB.QueryRow(`SELECT id,path,sha256,taken_at,mtime,width,height,media_type,size_bytes,exif_json,thumb_status,indexed_at
+		FROM assets WHERE path=?`, rel).Scan(
+		&a.ID, &a.Path, &a.SHA256, &a.TakenAt, &a.Mtime, &a.Width, &a.Height,
+		&a.MediaType, &a.SizeBytes, &a.ExifJSON, &a.ThumbStatus, &a.IndexedAt)
+	if err != nil {
+		return nil, err
+	}
+	return a, nil
+}
+
+// TopCategories 列出全部顶层目录（大类），用于「全部 ▼」下拉。
+func TopCategories() ([]string, error) {
+	rows, err := DB.Query(`SELECT DISTINCT substr(path, 1, instr(path||'/', '/')-1) AS cat
+		FROM assets WHERE instr(path,'/')>0 ORDER BY cat`)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var out []string
+	for rows.Next() {
+		var c string
+		if err := rows.Scan(&c); err != nil {
+			return nil, err
+		}
+		out = append(out, c)
+	}
+	return out, rows.Err()
+}
+
+// Timeline 按日期分组返回某大类下的资产（时间线视图）。
+func Timeline(category string, limit, offset int) ([]Asset, error) {
+	q := `SELECT id,path,sha256,taken_at,mtime,width,height,media_type,size_bytes,exif_json,thumb_status,indexed_at
+		FROM assets`
+	args := []interface{}{}
+	if category != "" && category != "全部" {
+		q += ` WHERE path LIKE ?`
+		args = append(args, category+"/%")
+	}
+	q += ` ORDER BY taken_at DESC LIMIT ? OFFSET ?`
+	args = append(args, limit, offset)
+	rows, err := DB.Query(q, args...)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	return scanAssets(rows)
+}
+
+func scanAssets(rows *sql.Rows) ([]Asset, error) {
+	var out []Asset
+	for rows.Next() {
+		var a Asset
+		if err := rows.Scan(&a.ID, &a.Path, &a.SHA256, &a.TakenAt, &a.Mtime, &a.Width, &a.Height,
+			&a.MediaType, &a.SizeBytes, &a.ExifJSON, &a.ThumbStatus, &a.IndexedAt); err != nil {
+			return nil, err
+		}
+		out = append(out, a)
+	}
+	return out, rows.Err()
+}
+
+// CountAssets 资产总数（可按大类过滤）。
+func CountAssets(category string) (int, error) {
+	var n int
+	q := `SELECT COUNT(*) FROM assets`
+	args := []interface{}{}
+	if category != "" && category != "全部" {
+		q += ` WHERE path LIKE ?`
+		args = append(args, category+"/%")
+	}
+	err := DB.QueryRow(q, args...).Scan(&n)
+	return n, err
+}
+
+// Enqueue 入队一个后台任务。
+func Enqueue(typ, target string, priority int) error {
+	// 同一 target 的 pending 任务不重复入队
+	var n int
+	DB.QueryRow(`SELECT COUNT(*) FROM tasks WHERE type=? AND target=? AND status='pending'`, typ, target).Scan(&n)
+	if n > 0 {
+		return nil
+	}
+	_, err := DB.Exec(`INSERT INTO tasks(type,target,status,priority,created_at) VALUES(?,?,'pending',?,?)`,
+		typ, target, priority, time.Now().Unix())
+	return err
+}
+
+// CleanDoneTasks 清理已完成/失败的任务记录，防止队列表无限膨胀。
+func CleanDoneTasks() error {
+	_, err := DB.Exec(`DELETE FROM tasks WHERE status IN ('done','failed')`)
+	return err
+}
+
+// NextTask 取一个待处理任务。
+func NextTask() (*struct {
+	ID      int64
+	Type    string
+	Target  string
+	Error   string
+}, error) {
+	t := &struct {
+		ID     int64
+		Type   string
+		Target string
+		Error  string
+	}{}
+	err := DB.QueryRow(`SELECT id,type,target,error FROM tasks WHERE status='pending'
+		ORDER BY priority DESC, id ASC LIMIT 1`).Scan(&t.ID, &t.Type, &t.Target, &t.Error)
+	if err != nil {
+		return nil, err
+	}
+	return t, nil
+}
+
+// FinishTask 标记任务完成或失败。
+func FinishTask(id int64, failed bool, errMsg string) error {
+	status := "done"
+	if failed {
+		status = "failed"
+	}
+	_, err := DB.Exec(`UPDATE tasks SET status=?, error=? WHERE id=?`, status, errMsg, id)
+	return err
+}
+
+// Stats 返回索引/缩略图进度。
+func Stats() (map[string]int, error) {
+	m := map[string]int{}
+	queries := map[string]string{
+		"total_assets": `SELECT COUNT(*) FROM assets`,
+		"thumb_done":   `SELECT COUNT(*) FROM assets WHERE thumb_status=1`,
+		"thumb_fail":   `SELECT COUNT(*) FROM assets WHERE thumb_status=2`,
+		"task_pending": `SELECT COUNT(*) FROM tasks WHERE status='pending'`,
+		"task_done":    `SELECT COUNT(*) FROM tasks WHERE status='done'`,
+	}
+	for k, q := range queries {
+		var n int
+		if err := DB.QueryRow(q).Scan(&n); err != nil {
+			return nil, err
+		}
+		m[k] = n
+	}
+	return m, nil
+}
+
+// SetThumbStatus 更新缩略图状态。
+func SetThumbStatus(id int64, status int) error {
+	_, err := DB.Exec(`UPDATE assets SET thumb_status=? WHERE id=?`, status, id)
+	return err
+}
+
+// SetThumbStatusByPath 按路径更新缩略图状态（扫描回调里 ID 可能未回填）。
+func SetThumbStatusByPath(path string, status int) error {
+	_, err := DB.Exec(`UPDATE assets SET thumb_status=? WHERE path=?`, status, path)
+	return err
+}
+
+// IsExcludedPath 派生目录/回收站路径应从索引中排除。
+func IsExcludedPath(rel string) bool {
+	parts := strings.Split(rel, "/")
+	for _, p := range parts {
+		if p == ".gallery-cache" || p == ".gallery-trash" {
+			return true
+		}
+	}
+	return false
+}

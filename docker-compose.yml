@@ -1,0 +1,19 @@
+services:
+  tutupic:
+    build: .
+    image: tutupic:latest
+    container_name: tutupic
+    restart: unless-stopped
+    ports:
+      - "1025:1025"
+    environment:
+      - TZ=Asia/Shanghai
+    volumes:
+      # ===== 配置：改完 docker compose restart tutupic 生效 =====
+      - ./config/config.json:/app/config.json:ro
+
+      # ===== 数据：数据库 + 缩略图缓存 + 回收站（全在这一个目录）=====
+      - ./data:/data
+
+      # ===== 照片根目录（rw：移动/删除/上传都要写真目录）=====
+      - /home/jiaoshou/FILE/photos:/data/photos:rw

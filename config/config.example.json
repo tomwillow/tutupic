@@ -1,0 +1,10 @@
+{
+  "photos_root": "/data/photos",
+  "cache_dir": "/data/cache",
+  "trash_dir": "/data/trash",
+  "db_path": "/data/tutupic.db",
+  "listen": "0.0.0.0:1025",
+  "thumb_sizes": [320, 1024],
+  "media_exts": [".jpg", ".jpeg", ".png", ".heic", ".heif", ".cr2", ".mp4", ".mov", ".avi", ".mts"],
+  "cr2_tool": "dcraw"
+}

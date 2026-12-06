@@ -1,0 +1,272 @@
+package api
+
+import (
+	"encoding/json"
+	"io"
+	"net/http"
+	"os"
+	"path/filepath"
+	"sort"
+	"strconv"
+	"strings"
+
+	"github.com/gin-gonic/gin"
+
+	"tutupic/internal/config"
+	"tutupic/internal/db"
+	"tutupic/internal/scanner"
+	"tutupic/internal/thumb"
+)
+
+type Server struct {
+	Scanner *scanner.Scanner
+}
+
+func (s *Server) Router() *gin.Engine {
+	r := gin.Default()
+	r.Use(cors())
+
+	// 浏览
+	r.GET("/api/categories", s.categories)
+	r.GET("/api/timeline", s.timeline)
+	r.GET("/api/files", s.files)
+	r.GET("/api/thumb", s.thumbnail)
+	r.GET("/api/original", s.original)
+	r.GET("/api/video", s.video)
+	r.GET("/api/detail", s.detail)
+	r.GET("/api/stats", s.stats)
+
+	// 上传
+	r.POST("/api/upload/check", s.uploadCheck)
+	r.POST("/api/upload/chunk", s.uploadChunk)
+	r.POST("/api/upload/finish", s.uploadFinish)
+	r.POST("/api/dirs", s.createDir)
+	r.GET("/api/dirs", s.listDirs)
+
+	// 整理
+	r.POST("/api/move/scan", s.moveScan)
+	r.POST("/api/move/execute", s.moveExecute)
+	r.POST("/api/delete", s.deleteAssets)
+	r.POST("/api/trash/restore", s.restoreAssets)
+	r.POST("/api/trash/purge", s.purgeTrash)
+	r.GET("/api/trash", s.listTrash)
+
+	return r
+}
+
+func cors() gin.HandlerFunc {
+	return func(c *gin.Context) {
+		c.Header("Access-Control-Allow-Origin", "*")
+		c.Header("Access-Control-Allow-Methods", "GET,POST,OPTIONS")
+		c.Header("Access-Control-Allow-Headers", "Content-Type")
+		if c.Request.Method == "OPTIONS" {
+			c.AbortWithStatus(204)
+			return
+		}
+		c.Next()
+	}
+}
+
+// ---- 浏览 ----
+
+func (s *Server) categories(c *gin.Context) {
+	cats, err := db.TopCategories()
+	if err != nil {
+		c.JSON(500, gin.H{"error": err.Error()})
+		return
+	}
+	// 根目录散文件归入「未分类」
+	c.JSON(200, gin.H{"categories": append([]string{"全部"}, cats...)})
+}
+
+func (s *Server) timeline(c *gin.Context) {
+	category := c.Query("category")
+	limit, _ := strconv.Atoi(c.DefaultQuery("limit", "200"))
+	offset, _ := strconv.Atoi(c.DefaultQuery("offset", "0"))
+	assets, err := db.Timeline(category, limit, offset)
+	if err != nil {
+		c.JSON(500, gin.H{"error": err.Error()})
+		return
+	}
+	total, _ := db.CountAssets(category)
+	out := make([]gin.H, 0, len(assets))
+	for _, a := range assets {
+		out = append(out, assetJSON(a))
+	}
+	c.JSON(200, gin.H{"items": out, "total": total, "category": category})
+}
+
+func assetJSON(a db.Asset) gin.H {
+	return gin.H{
+		"id": a.ID, "path": a.Path, "media_type": a.MediaType,
+		"taken_at": a.TakenAt, "width": a.Width, "height": a.Height,
+		"size": a.SizeBytes,
+		"thumb_url": "/api/thumb?path=" + urlQuery(a.Path) + "&size=320",
+		"preview_url": "/api/thumb?path=" + urlQuery(a.Path) + "&size=1024",
+	}
+}
+
+// files 返回某目录的直接子目录与文件（文件视图）。
+func (s *Server) files(c *gin.Context) {
+	rel := strings.Trim(c.Query("path"), "/")
+	abs := filepath.Join(config.C.PhotosRoot, filepath.FromSlash(rel))
+	entries, err := os.ReadDir(abs)
+	if err != nil {
+		c.JSON(404, gin.H{"error": "目录不存在"})
+		return
+	}
+	var dirs, files []gin.H
+	for _, e := range entries {
+		name := e.Name()
+		if strings.HasPrefix(name, ".") {
+			continue
+		}
+		childRel := name
+		if rel != "" {
+			childRel = rel + "/" + name
+		}
+		if e.IsDir() {
+			dirs = append(dirs, gin.H{"name": name, "path": childRel, "type": "dir"})
+		} else {
+			ext := strings.ToLower(filepath.Ext(name))
+			files = append(files, gin.H{
+				"name": name, "path": childRel, "type": "file",
+				"ext": ext, "is_media": config.IsMedia(ext),
+				"size": func() int64 { fi, _ := e.Info(); if fi != nil { return fi.Size() }; return 0 }(),
+			})
+		}
+	}
+	sort.Slice(dirs, func(i, j int) bool { return dirs[i]["name"].(string) < dirs[j]["name"].(string) })
+	sort.Slice(files, func(i, j int) bool { return files[i]["name"].(string) < files[j]["name"].(string) })
+	c.JSON(200, gin.H{"path": rel, "dirs": dirs, "files": files, "root": config.C.PhotosRoot})
+}
+
+// thumbnail 服务缩略图缓存；缺失时按需生成。
+func (s *Server) thumbnail(c *gin.Context) {
+	rel := c.Query("path")
+	size, _ := strconv.Atoi(c.DefaultQuery("size", "320"))
+	if rel == "" || strings.Contains(rel, "..") {
+		c.Status(400)
+		return
+	}
+	abs := thumb.CacheAbsPath(rel, size)
+	if abs == "" {
+		c.Status(400)
+		return
+	}
+	if _, err := os.Stat(abs); os.IsNotExist(err) {
+		a, err := db.GetByPath(rel)
+		if err != nil {
+			// DB 还没索引到这张（首次扫描进行中）：按文件现场构造 Asset 生成
+			srcAbs := filepath.Join(config.C.PhotosRoot, filepath.FromSlash(rel))
+			if fi, e := os.Stat(srcAbs); e == nil {
+				ext := strings.ToLower(filepath.Ext(rel))
+				mt := "image"
+				if ext == ".cr2" { mt = "cr2" }
+				if ext == ".mp4" || ext == ".mov" || ext == ".avi" || ext == ".mts" { mt = "video" }
+				a = &db.Asset{Path: rel, MediaType: mt, Mtime: fi.ModTime().Unix(), TakenAt: fi.ModTime().Unix(), SizeBytes: fi.Size()}
+			} else {
+				c.Status(404)
+				return
+			}
+		}
+		if _, err := thumb.Generate(a); err != nil {
+			c.JSON(500, gin.H{"error": err.Error()})
+			return
+		}
+	}
+	c.File(abs)
+}
+
+// original 服务原图/派生大图。CR2 返回派生 JPG（原件不喂浏览器）。
+func (s *Server) original(c *gin.Context) {
+	rel := c.Query("path")
+	if rel == "" || strings.Contains(rel, "..") {
+		c.Status(400)
+		return
+	}
+	a, err := db.GetByPath(rel)
+	if err != nil {
+		c.Status(404)
+		return
+	}
+	if a.MediaType == "cr2" {
+		abs := thumb.CacheAbsPath(rel, 1024)
+		if abs == "" {
+			c.Status(404)
+			return
+		}
+		if _, err := os.Stat(abs); os.IsNotExist(err) {
+			thumb.Generate(a)
+		}
+		c.Header("Content-Type", "image/jpeg")
+		c.File(abs)
+		return
+	}
+	abs := filepath.Join(config.C.PhotosRoot, filepath.FromSlash(rel))
+	c.File(abs)
+}
+
+// video 用 HTTP Range 直出视频，不转码。
+func (s *Server) video(c *gin.Context) {
+	rel := c.Query("path")
+	if rel == "" || strings.Contains(rel, "..") {
+		c.Status(400)
+		return
+	}
+	abs := filepath.Join(config.C.PhotosRoot, filepath.FromSlash(rel))
+	f, err := os.Open(abs)
+	if err != nil {
+		c.Status(404)
+		return
+	}
+	defer f.Close()
+	fi, _ := f.Stat()
+	contentType := map[string]string{".mp4": "video/mp4", ".mov": "video/quicktime", ".avi": "video/x-msvideo", ".mts": "video/mp2t"}[strings.ToLower(filepath.Ext(abs))]
+	if contentType == "" {
+		contentType = "application/octet-stream"
+	}
+	http.ServeContent(c.Writer, c.Request, filepath.Base(abs), fi.ModTime(), io.NewSectionReader(f, 0, fi.Size()))
+}
+
+func (s *Server) detail(c *gin.Context) {
+	rel := c.Query("path")
+	a, err := db.GetByPath(rel)
+	if err != nil {
+		c.Status(404)
+		return
+	}
+	c.JSON(200, gin.H{
+		"path": a.Path, "exif": jsonRaw(a.ExifJSON),
+		"taken_at": a.TakenAt, "mtime": a.Mtime,
+		"width": a.Width, "height": a.Height, "size": a.SizeBytes,
+		"sha256": a.SHA256, "media_type": a.MediaType,
+	})
+}
+
+func (s *Server) stats(c *gin.Context) {
+	m, err := db.Stats()
+	if err != nil {
+		c.JSON(500, gin.H{"error": err.Error()})
+		return
+	}
+	m["cr2_tool"] = 0
+	if thumb.IsCR2ToolAvailable() {
+		m["cr2_tool"] = 1
+	}
+	c.JSON(200, m)
+}
+
+// ---- 辅助 ----
+
+func urlQuery(s string) string {
+	return strings.ReplaceAll(s, " ", "%20")
+}
+
+func jsonRaw(s string) interface{} {
+	var v interface{}
+	if err := json.Unmarshal([]byte(s), &v); err != nil {
+		return map[string]interface{}{}
+	}
+	return v
+}

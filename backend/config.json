@@ -1,0 +1,24 @@
+{
+  "photos_root": "/home/jiaoshou/FILE/photos",
+  "cache_dir": "/home/jiaoshou/FILE/.gallery-cache",
+  "trash_dir": "/home/jiaoshou/FILE/.gallery-trash",
+  "db_path": "/home/jiaoshou/services/tutupic/backend/tutupic.db",
+  "listen": "0.0.0.0:1025",
+  "thumb_sizes": [
+    320,
+    1024
+  ],
+  "media_exts": [
+    ".jpg",
+    ".jpeg",
+    ".png",
+    ".heic",
+    ".heif",
+    ".cr2",
+    ".mp4",
+    ".mov",
+    ".avi",
+    ".mts"
+  ],
+  "cr2_tool": "/home/jiaoshou/software/bin/dcraw"
+}

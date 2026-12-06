@@ -1,0 +1,11 @@
+# 构建上下文只保留 Go 源码 + 前端 dist，其余排除
+.git
+doc
+scripts
+data
+config
+frontend/node_modules
+frontend/src
+**/*.db
+**/*.log
+*.md
