@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"io"
 	"net/http"
+	"net/url"
 	"os"
 	"path/filepath"
 	"sort"
@@ -102,8 +103,8 @@ func assetJSON(a db.Asset) gin.H {
 	return gin.H{
 		"id": a.ID, "path": a.Path, "media_type": a.MediaType,
 		"taken_at": a.TakenAt, "width": a.Width, "height": a.Height,
-		"size": a.SizeBytes,
-		"thumb_url": "/api/thumb?path=" + urlQuery(a.Path) + "&size=320",
+		"size":        a.SizeBytes,
+		"thumb_url":   "/api/thumb?path=" + urlQuery(a.Path) + "&size=320",
 		"preview_url": "/api/thumb?path=" + urlQuery(a.Path) + "&size=1024",
 	}
 }
@@ -134,7 +135,13 @@ func (s *Server) files(c *gin.Context) {
 			files = append(files, gin.H{
 				"name": name, "path": childRel, "type": "file",
 				"ext": ext, "is_media": config.IsMedia(ext),
-				"size": func() int64 { fi, _ := e.Info(); if fi != nil { return fi.Size() }; return 0 }(),
+				"size": func() int64 {
+					fi, _ := e.Info()
+					if fi != nil {
+						return fi.Size()
+					}
+					return 0
+				}(),
 			})
 		}
 	}
@@ -164,8 +171,12 @@ func (s *Server) thumbnail(c *gin.Context) {
 			if fi, e := os.Stat(srcAbs); e == nil {
 				ext := strings.ToLower(filepath.Ext(rel))
 				mt := "image"
-				if ext == ".cr2" { mt = "cr2" }
-				if ext == ".mp4" || ext == ".mov" || ext == ".avi" || ext == ".mts" { mt = "video" }
+				if ext == ".cr2" {
+					mt = "cr2"
+				}
+				if ext == ".mp4" || ext == ".mov" || ext == ".avi" || ext == ".mts" {
+					mt = "video"
+				}
 				a = &db.Asset{Path: rel, MediaType: mt, Mtime: fi.ModTime().Unix(), TakenAt: fi.ModTime().Unix(), SizeBytes: fi.Size()}
 			} else {
 				c.Status(404)
@@ -290,8 +301,11 @@ func (s *Server) promoteTasks(c *gin.Context) {
 
 // ---- 辅助 ----
 
+// urlQuery 对 query 参数值做完整 URL 编码。
+// 必须编码 +（否则被解析成空格）、&、= 等保留字符；空格编码为 + 后
+// 由标准 query 解析还原，往返无损。
 func urlQuery(s string) string {
-	return strings.ReplaceAll(s, " ", "%20")
+	return url.QueryEscape(s)
 }
 
 func jsonRaw(s string) interface{} {

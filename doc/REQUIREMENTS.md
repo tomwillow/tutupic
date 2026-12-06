@@ -239,3 +239,17 @@ docker compose restart tutupic      # 改 config.json 后重启生效
 | E9 | 触底后希望能再拖出一条「已到底」分割条 | 新增需求 | `.main` 触底（`isAtBottom`）后继续上拖，`overscrollReveal()` 算出 0..72px 露出高度，渲染带「已到底 · 共 N 张」文字的分割条；松手回弹。触屏 + 鼠标拖拽均支持，拖动中禁用过渡以跟手 |
 
 **测试**：`frontend/src/logic.test.ts` 由 20 例增至 34 例，新增 `trackTransform`（任意 idx 基准恒 `-100%`、DSCF0091 的 idx=3 用例）、`loadScrollTop`、`shouldQueueReload`、`canLoadMore`、`overscrollReveal`、`isAtBottom`。**修复前先确认 FAIL（4 例红），修复后 34 例全绿；`npm run build` 通过；后端 `go test ./...` 通过。** 已重新构建镜像并部署，`http://192.168.2.6:1025` 健康检查正常。
+
+## 12. 体验修复 E10：目录名含 + 的图片缩略图 404
+
+**现象**：2015 相册中 `microMsg.1465316505947.jpg` 及同目录若干图片始终无缩略图（占位文字）。这些图片都在「2015.09 104寝室+读研生活」目录下——共同点是**路径含 `+`**。
+
+**根因**：后端拼 `thumb_url`/`preview_url` 时 `urlQuery()` 只把空格替换成 `%20`，`+` 原样输出。query string 解析规则中 `+` 解码为空格，于是服务端拿到的路径变成「104寝室 读研生活」（+ 丢失）→ DB 查不到、文件系统也找不到 → 404。且该 404 发生在按需生成之后：生成器只写 `thumb_sizes` 配置的档位（320/1024），请求的档位文件依然不存在，最终 `c.File` 打出 404。
+
+**修复**：`urlQuery` 改用 `url.QueryEscape` 完整编码（+ → %2B，往返无损）。前端 `encodeURIComponent` 本就正确，未改。
+
+**测试**（backend/internal/api/api_test.go，先 FAIL 后 PASS）：
+- `TestURLQueryRoundTrip`：空格/+/中文/&/=/% 等字符路径经 urlQuery 编码后必须被标准 query 解析还原为原路径（含用户实际目录名用例）。
+- `TestAssetURLsUseProperQueryEncoding`：thumb_url/preview_url 编码结果解析后 + 字符语义不丢失。
+
+**验证**：目标图片 thumb/preview 均 200；「2015.09 104寝室+读研生活」目录下 44 个缩略图/预览 URL 全部可请求。
