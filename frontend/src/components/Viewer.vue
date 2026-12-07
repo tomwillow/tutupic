@@ -1,7 +1,7 @@
 <script setup lang="ts">
 import { ref, computed, watch, onMounted, onUnmounted } from 'vue'
 import { api, originalUrl, videoUrl, previewUrl, type Asset } from '../api'
-import { resolveSwipe, isTap, trackTransform } from '../logic'
+import { resolveSwipe, isTap, trackTransform, settleSwipe, COMMIT_FREEZE_FRAMES } from '../logic'
 
 const props = defineProps<{
   list: Asset[]
@@ -28,6 +28,7 @@ const panStart = ref<{ x: number; y: number; tx: number; ty: number } | null>(nu
 // 跟手滑动：dragX 是当前手指水平位移， transitional 松手后吸附
 const dragX = ref(0)
 const dragging = ref(false)
+const committing = ref(false) // 提交复位的那一帧：轨道过渡必须为 none
 const stageW = ref(1)
 
 const current = computed(() => props.list[idx.value])
@@ -36,7 +37,7 @@ const isVideo = computed(() => current.value?.media_type === 'video')
 const prev = computed(() => idx.value > 0 ? props.list[idx.value - 1] : null)
 const next = computed(() => idx.value < props.list.length - 1 ? props.list[idx.value + 1] : null)
 // 三图轨道位置：基准恒为 -100%（current 永远在中间那张）+ 手指位移，与 idx 无关
-const trackStyle = computed(() => trackTransform(idx.value, dragX.value, dragging.value))
+const trackStyle = computed(() => trackTransform(idx.value, dragX.value, dragging.value, committing.value))
 
 function imgSrcOf(a: Asset | null) {
   if (!a) return ''
@@ -66,9 +67,51 @@ function close() {
   emit('close', current.value?.path || '')
 }
 
+// === 两阶段翻页：先动画到相邻图居中，再无过渡提交 idx（避免闪现） ===
+let settleTimer: number | null = null
+let pendingCommit = 0
+const SETTLE_MS = 260 // 与 trackTransform 中 transition 0.25s 对齐
+
+function clearSettle() {
+  if (settleTimer !== null) {
+    clearTimeout(settleTimer)
+    settleTimer = null
+  }
+}
+
+// 提交阶段：先关闭过渡，再同时改 idx 与复位 dragX，保证视觉位置不变。
+// 关键：复位帧必须让浏览器真正 paint 至少 COMMIT_FREEZE_FRAMES 帧后才能恢复过渡。
+// 若用 nextTick（microtask，同一帧内）恢复，浏览器会把「none 复位」与「恢复过渡」
+// 合并到同一帧，最终按 0.25s 播放 dragX 复位 → 相邻图滑到主图后又反向滑一次。
+function commitSettle() {
+  clearSettle()
+  committing.value = true // 关过渡：dragX 复位不产生动画
+  dragging.value = true
+  if (pendingCommit !== 0) idx.value += pendingCommit
+  pendingCommit = 0
+  dragX.value = 0
+  let frames = 0
+  const unfreeze = () => {
+    if (++frames < COMMIT_FREEZE_FRAMES) { requestAnimationFrame(unfreeze); return }
+    committing.value = false // 跨帧后恢复过渡，供后续手势使用
+    dragging.value = false
+  }
+  requestAnimationFrame(unfreeze)
+}
+
 function go(delta: number) {
-  const n = Math.max(0, Math.min(props.list.length - 1, idx.value + delta)) // clamp
-  if (n !== idx.value) idx.value = n
+  const width = stageW.value || (document.querySelector('.stage') as HTMLElement)?.clientWidth || 1
+  const plan = settleSwipe(delta > 0 ? 'next' : 'prev', idx.value, props.list.length, width)
+  dragging.value = false // 开过渡
+  dragX.value = plan.targetDragX // 阶段一：把相邻图平滑推到主图位
+  if (plan.commitDelta !== 0) {
+    pendingCommit = plan.commitDelta
+    clearSettle()
+    settleTimer = window.setTimeout(commitSettle, SETTLE_MS)
+  } else {
+    pendingCommit = 0
+    clearSettle()
+  }
 }
 
 function onKey(e: KeyboardEvent) {
@@ -86,6 +129,7 @@ function dist(t: TouchList) {
 const touchStart = ref<{ x: number; y: number; time: number } | null>(null)
 
 function onTouchStart(e: TouchEvent) {
+  if (settleTimer !== null) commitSettle() // 上一次翻页动画未完成：先落地，避免状态错乱
   if (e.touches.length === 2) {
     pinchStart.value = { dist: dist(e.touches), scale: scale.value }
     touchStart.value = null
@@ -123,23 +167,32 @@ function onTouchEnd(e: TouchEvent) {
   if (e.touches.length > 0) return
   // 双指缩小到小于适应屏 → 退出
   if (pinchStart.value && scale.value < 1) {
+    clearSettle()
     resetView(); dragX.value = 0; dragging.value = false
     emit('close', current.value?.path || '')
     return
   }
   pinchStart.value = null
   panStart.value = null
-  if (touchStart.value) {
-    const dx = e.changedTouches[0].clientX - touchStart.value.x
-    const dy = e.changedTouches[0].clientY - touchStart.value.y
-    const dt = Date.now() - touchStart.value.time
-    const swipe = resolveSwipe(dx, dy, scale.value, Math.min(50, stageW.value * 0.15))
-    if (swipe !== 'none') go(swipe === 'next' ? 1 : -1)
-    else if (isTap(dx, dy, dt)) immersive.value = !immersive.value
-  }
+
+  let swiped = false
+  const start = touchStart.value
   touchStart.value = null
+  if (start) {
+    const dx = e.changedTouches[0].clientX - start.x
+    const dy = e.changedTouches[0].clientY - start.y
+    const dt = Date.now() - start.time
+    const swipe = resolveSwipe(dx, dy, scale.value, Math.min(50, stageW.value * 0.15))
+    if (swipe !== 'none') {
+      swiped = true
+      go(swipe === 'next' ? 1 : -1) // 阶段一动画由 go() 接管 dragX/dragging
+    } else if (isTap(dx, dy, dt)) {
+      immersive.value = !immersive.value
+    }
+  }
+  if (swiped) return // 翻页动画进行中，不能再清零
   dragging.value = false
-  dragX.value = 0
+  dragX.value = 0 // 未翻页：回弹原位
 }
 
 function onDoubleClick() {
@@ -169,7 +222,7 @@ async function loadOriginal() {
 function retryOriginal() { originalFailed.value = false; originalReady.value = false; loadOriginal() }
 
 onMounted(() => { window.addEventListener('keydown', onKey); loadDetail() })
-onUnmounted(() => window.removeEventListener('keydown', onKey))
+onUnmounted(() => { window.removeEventListener('keydown', onKey); clearSettle() })
 </script>
 
 <template>

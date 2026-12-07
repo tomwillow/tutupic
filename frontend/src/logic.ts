@@ -95,15 +95,48 @@ export function visibleRange(scrollTop: number, viewportH: number, rowH: number,
  * 三图轨道 CSS transform。轨道恒为 prev/current/next 三张，当前图永远在中间那张，
  * 所以基准偏移恒为 -100%，与列表序号 idx 无关；手指位移 dragX 叠加在其上。
  */
-export function trackTransform(idx: number, dragX: number, dragging: boolean): { transform: string; transition: string } {
+/** 提交翻页后，dragX 从 ±stageW 复位到 0 时必须关闭过渡；否则浏览器会把
+ *  「关过渡复位」与「恢复过渡」合并到同一帧，最终以 0.25s 播放复位
+ *  → 相邻图滑到主图后又反向滑一次（二次跳变）。 */
+export const COMMIT_FREEZE_FRAMES = 2
+
+/** 轨道 transition：跟手 dragging 或提交复位 committing 时都必须是 none。 */
+export function trackTransition(dragging: boolean, committing: boolean): string {
+  return (dragging || committing) ? 'none' : 'transform 0.25s ease'
+}
+
+export function trackTransform(idx: number, dragX: number, dragging: boolean, committing = false): { transform: string; transition: string } {
   // 轨道恒为 prev/current/next 三张，current 固定在中间（第 2 张），
   // 故基准偏移恒为 -100%（平移一个幻灯片宽度），与 idx 无关。
   // 修复前用 -idx*100%：idx=3 时 -300% 越过轨道末尾 → 空白（DSCF0091 回归）。
   void idx
   return {
     transform: `translateX(calc(-100% + ${dragX}px))`,
-    transition: dragging ? 'none' : 'transform 0.25s ease',
+    transition: trackTransition(dragging, committing),
   }
+}
+
+/**
+ * 翻页吸附（settle）：松手判定要翻页时，不能立即改 idx（那样三图内容瞬间重排 → 闪现）。
+ * 应先把轨道从手指当前位置动画到「目标图居中」的位置（targetDragX），
+ * 动画结束后再在关闭过渡的一帧内提交 idx（commitDelta）并把 dragX 归零——
+ * 由于动画末端和提交后显示的是同一张图且位置相同，肉眼无跳变。
+ *
+ * 轨道布局 [prev][current][next]，current 恒在中间；基准 -100%。
+ * 下一张（右邻）要居中 → 轨道再左移一屏：targetDragX = -stageW，commitDelta = +1
+ * 上一张（左邻）要居中 → 轨道再右移一屏：targetDragX = +stageW，commitDelta = -1
+ */
+export function settleSwipe(swipe: 'next' | 'prev' | 'none', idx: number, listLen: number, stageW: number): { targetDragX: number; commitDelta: number } {
+  const delta = swipe === 'next' ? 1 : swipe === 'prev' ? -1 : 0
+  const target = idx + delta
+  if (delta === 0 || target < 0 || target >= listLen) return { targetDragX: 0, commitDelta: 0 }
+  return { targetDragX: -delta * stageW, commitDelta: delta }
+}
+
+/** 给定 idx 与轨道位移，主图位（视口正中）当前显示的是第几张。 */
+export function centerSlideIndex(idx: number, dragX: number, stageW: number): number {
+  if (stageW <= 0) return idx
+  return idx - Math.round(dragX / stageW)
 }
 
 /** 一次加载后滚动位置应设成的值：reset=true 回顶，loadMore 保持原位。 */

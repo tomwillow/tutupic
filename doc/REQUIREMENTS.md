@@ -275,3 +275,28 @@ docker compose restart tutupic      # 改 config.json 后重启生效
 **存量回填**：UpsertAsset 的 ON CONFLICT 会以新值覆盖 width/height，启动全量扫描自动回填。已在真实 HEIC 文件上验证解析（1080×1920、512×512）。CR2 实测落库正确（如 Canon 6D → 5496×3670）。
 
 **已知限制**：视频 width/height 保持 0（如需可后续接入 ffprobe）。
+
+## 14. 体验修复 E12：翻页吸附动画（相邻图平移到主图位，不再闪现）
+
+**现象**：三图轨道跟手滑动正常，但松手翻页时，相邻的下一张/上一张**瞬间闪现**为当前图，缺少「从手指当前位置平移到主图位」的过渡。
+
+**根因**：onTouchEnd 判定 swipe 后直接调用 go() 改 idx + dragX=0。三图轨道内容瞬间重排，基准恒为 -100%，目标图直接出现在正中——没有中间动画帧。
+
+**修复**（两阶段提交）：
+1. 阶段一（动画）：idx 不变，仅把 dragX 从手指位置动画到 ±stageW（settleSwipe 计算），transition 0.25s，让相邻图平滑滑到主图位。
+2. 阶段二（提交）：动画结束后关闭过渡（dragging=true），同一帧内 idx += commitDelta 且 dragX=0。由于动画末端与提交后显示的是同一张图、位置相同，肉眼无跳变；下一帧恢复过渡供后续手势使用。
+3. 边界处理：动画中途新触摸先立即提交落地；首尾越界只回弹不提交；定时器 260ms 对齐 0.25s 过渡。
+
+**纯函数**（frontend/src/logic.ts）：settleSwipe(swipe, idx, listLen, stageW) 返回 {targetDragX, commitDelta}；centerSlideIndex(idx, dragX, stageW) 计算主图位显示第几张。
+
+**测试**（frontend/src/logic.test.ts，6 例先 FAIL 后 PASS）：下一张/上一张吸附目标、不切图、首尾边界、**视觉连续性核心断言**（动画末端居中图 == 提交后居中图）、超一屏位移整页计算。40 例全绿，build 通过。
+
+### E12 补充：提交复位二次跳变
+
+**现象**：E12 修复后，相邻图能平移到主图位，但到位后又反向滑一次（重复跳变）。
+
+**根因**：commitSettle 里用 nextTick 从「关过渡复位」恢复过渡。nextTick 是 microtask、同一渲染帧内执行，浏览器尚未 paint「transition:none + transform:0」这一帧，就把 dragging=true/false 两次变更合并 → 最终以 0.25s 播放了 dragX 从 ±stageW 回 0 的复位动画。
+
+**修复**：新增 committing 状态，复位帧强制 transition=none；用双 requestAnimationFrame（COMMIT_FREEZE_FRAMES=2）确保浏览器 paint 至少一帧无过渡状态后才恢复过渡。trackTransform 增加 committing 参数，transition 由纯函数 trackTransition(dragging, committing) 决定。
+
+**测试**：logic.test.ts 新增 2 例（trackTransition 三种组合断言 + COMMIT_FREEZE_FRAMES>=2），先 FAIL 后 PASS；42 例全绿。

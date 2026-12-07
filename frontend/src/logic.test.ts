@@ -2,6 +2,7 @@ import { describe, it, expect } from 'vitest'
 import {
   resolveSwipe, isTap, groupByDate, parseState, buildQuery, defaultState, visibleRange,
   trackTransform, loadScrollTop, shouldQueueReload, canLoadMore, overscrollReveal, isAtBottom,
+  settleSwipe, centerSlideIndex, trackTransition, COMMIT_FREEZE_FRAMES,
   type ViewState,
 } from './logic'
 
@@ -179,5 +180,49 @@ describe('isAtBottom（触底判定）', () => {
   it('到底返回 true（含容差）', () => {
     expect(isAtBottom(2200, 800, 3000)).toBe(true) // 正好
     expect(isAtBottom(2198, 800, 3000)).toBe(true) // 容差内
+  })
+})
+
+describe('翻页吸附动画（swipe settle）', () => {
+  it('下一张：动画把 next 推到主图位，之后提交 +1', () => {
+    const s = settleSwipe('next', 5, 10, 400)
+    expect(s).toEqual({ targetDragX: -400, commitDelta: 1 })
+  })
+  it('上一张：动画把 prev 拉到主图位，之后提交 -1', () => {
+    const s = settleSwipe('prev', 5, 10, 400)
+    expect(s).toEqual({ targetDragX: 400, commitDelta: -1 })
+  })
+  it('不切图：留在原位', () => {
+    expect(settleSwipe('none', 5, 10, 400)).toEqual({ targetDragX: 0, commitDelta: 0 })
+  })
+  it('首尾边界不越界', () => {
+    expect(settleSwipe('prev', 0, 10, 400).commitDelta).toBe(0)
+    expect(settleSwipe('next', 9, 10, 400).commitDelta).toBe(0)
+  })
+  it('视觉连续性：动画末端居中的图 == 提交后居中的图（不闪现的核心断言）', () => {
+    for (const [swipe, delta] of [['next', 1], ['prev', -1]] as const) {
+      const s = settleSwipe(swipe, 5, 10, 400)
+      // 动画阶段：旧 idx + 目标位移，主图位显示哪张
+      const atEnd = centerSlideIndex(5, s.targetDragX, 400)
+      // 提交阶段：新 idx + dragX 归零（无过渡），主图位显示哪张
+      const afterCommit = centerSlideIndex(5 + s.commitDelta, 0, 400)
+      expect(atEnd).toBe(afterCommit)
+      expect(atEnd).toBe(5 + delta) // 且正是目标那张
+    }
+  })
+  it('centerSlideIndex 对超出一屏的位移按整页计算', () => {
+    expect(centerSlideIndex(5, -800, 400)).toBe(7)
+    expect(centerSlideIndex(5, 400, 400)).toBe(4)
+  })
+})
+
+describe('翻页提交时不透明度过渡钳制（防二次跳变）', () => {
+  it('commit 复位帧必须关闭过渡（否则 dragX 复位会再播一次动画）', () => {
+    expect(trackTransition(false, true)).toBe('none')  // dragging=false 但 committing=true
+    expect(trackTransition(true, false)).toBe('none')  // 跟手中
+    expect(trackTransition(false, false)).toBe('transform 0.25s ease') // 平时有动画
+  })
+  it('提交后需跨至少 2 个渲染帧再恢复过渡，不能用 nextTick 同帧恢复', () => {
+    expect(COMMIT_FREEZE_FRAMES).toBeGreaterThanOrEqual(2)
   })
 })
