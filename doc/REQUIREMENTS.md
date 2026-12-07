@@ -253,3 +253,25 @@ docker compose restart tutupic      # 改 config.json 后重启生效
 - `TestAssetURLsUseProperQueryEncoding`：thumb_url/preview_url 编码结果解析后 + 字符语义不丢失。
 
 **验证**：目标图片 thumb/preview 均 200；「2015.09 104寝室+读研生活」目录下 44 个缩略图/预览 URL 全部可请求。
+
+## 13. 体验修复 E11：scanner 尺寸提取，width/height 落库
+
+**现象**：全库 assets 表 width/height 全为 0——BuildAsset 里只有一行死代码存根（`x.Get(exif.ImageWidth); _ = w`），尺寸从未真正提取。
+
+**修复**（backend/internal/scanner/scanner.go，按格式分级兜底）：
+- 视频：跳过（Go 无解码器，交由前端播放器自适应）。
+- jpg/png：`image.DecodeConfig` 只读文件头（每张几十字节，全量扫描近零成本）。
+- CR2：Go 无解码器且 goexif 解不开其 TIFF 头 → `dcraw -i -v` 快速识别（只读元数据不解码像素），解析 "Image size:" 行。
+- HEIC/HEIF：goexif 和 image 包都无法解析 → 自实现 ISOBMFF 盒解析，遍历 meta→iprp→ipco→ispe 属性盒取宽高。
+- 兜底失败（无法识别的格式）：回退 EXIF PixelXDimension/PixelYDimension，仍失败则保持 0。
+
+**测试**（backend/internal/scanner/scanner_test.go，先 FAIL 后 PASS）：
+- TestBuildAssetExtractsDimensions：jpeg 无 EXIF / 竖图（文件名含空格+号）/ png 三例。
+- TestBuildAssetVideoDimensionsAreZero：视频不解析不报错。
+- TestParseDcrawDims：dcraw -i -v 输出解析（含无 Image size 行的负例）。
+- TestParseHeicDims：手工构造 ISOBMFF 字节流（ftyp/meta/iprp/ipco/ispe/mdat）。
+- TestBuildAssetUnsupportedFormatNoError：假 heic 数据不报错。
+
+**存量回填**：UpsertAsset 的 ON CONFLICT 会以新值覆盖 width/height，启动全量扫描自动回填。已在真实 HEIC 文件上验证解析（1080×1920、512×512）。CR2 实测落库正确（如 Canon 6D → 5496×3670）。
+
+**已知限制**：视频 width/height 保持 0（如需可后续接入 ffprobe）。

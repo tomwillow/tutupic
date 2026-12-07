@@ -5,10 +5,15 @@ import (
 	"encoding/hex"
 	"encoding/json"
 	"fmt"
+	"image"
+	_ "image/jpeg" // 注册 jpeg 文件头解析（DecodeConfig 用）
+	_ "image/png"  // 注册 png 文件头解析
 	"io"
 	"log"
 	"os"
+	"os/exec"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"time"
 	"unsafe"
@@ -99,36 +104,186 @@ func BuildAsset(rel, abs string, info os.FileInfo, ext string) (*db.Asset, error
 	}
 	// EXIF：拍摄时间 + 全量字段（JSON）
 	exifJSON := map[string]interface{}{}
+	var x *exif.Exif
 	if f, err := os.Open(abs); err == nil {
-		if x, err := exif.Decode(f); err == nil {
-			if t, err := x.DateTime(); err == nil {
-				// EXIF 时间合理性校验：年份须在 1990..当前年+1，否则回退 mtime
-				y := t.Year()
-				nowYear := time.Now().Year()
-				if y >= 1990 && y <= nowYear+1 {
-					a.TakenAt = t.Unix()
-				}
-			}
-			if w, err := x.Get(exif.ImageWidth); err == nil {
-				_ = w
-			}
-			// 全量 tag 存 JSON，为未来地图/人物视图预留
-			x.Walk(walkFunc(func(name exif.FieldName, tag *tiff.Tag) error {
-				if tag == nil {
-					return nil
-				}
-				v, err := tag.StringVal()
-				if err == nil {
-					exifJSON[string(name)] = v
-				}
-				return nil
-			}))
-		}
+		x, _ = exif.Decode(f)
 		f.Close()
+	}
+	if x != nil {
+		if t, err := x.DateTime(); err == nil {
+			// EXIF 时间合理性校验：年份须在 1990..当前年+1，否则回退 mtime
+			y := t.Year()
+			nowYear := time.Now().Year()
+			if y >= 1990 && y <= nowYear+1 {
+				a.TakenAt = t.Unix()
+			}
+		}
+		// 全量 tag 存 JSON，为未来地图/人物视图预留
+		x.Walk(walkFunc(func(name exif.FieldName, tag *tiff.Tag) error {
+			if tag == nil {
+				return nil
+			}
+			v, err := tag.StringVal()
+			if err == nil {
+				exifJSON[string(name)] = v
+			}
+			return nil
+		}))
+	}
+
+	// 尺寸：视频跳过；图片优先读文件头（image.DecodeConfig，代价极小），
+	// 失败（HEIC 等无 Go 解码器的格式）回退 EXIF 像素尺寸 tag；
+	// CR2 无 Go 解码器且 goexif 解不开，用 dcraw -i 快速识别（不解码像素）。
+	if a.MediaType != "video" {
+		if w, h := headerDims(abs); w > 0 && h > 0 {
+			a.Width, a.Height = w, h
+		} else if a.MediaType == "cr2" {
+			a.Width, a.Height = dcrawDims(abs)
+		} else if isHeif(ext) {
+			a.Width, a.Height = heicDims(abs)
+		} else if x != nil {
+			if t, err := x.Get(exif.PixelXDimension); err == nil {
+				if v, err := t.Int(0); err == nil {
+					a.Width = v
+				}
+			}
+			if t, err := x.Get(exif.PixelYDimension); err == nil {
+				if v, err := t.Int(0); err == nil {
+					a.Height = v
+				}
+			}
+		}
 	}
 	b, _ := json.Marshal(exifJSON)
 	a.ExifJSON = string(b)
 	return a, nil
+}
+
+// headerDims 只读文件头解析图片宽高（image.DecodeConfig 不解码像素数据，
+// 每张图仅读几十字节，对 2 万+ 张的全量扫描几乎零成本）。
+func headerDims(abs string) (int, int) {
+	f, err := os.Open(abs)
+	if err != nil {
+		return 0, 0
+	}
+	defer f.Close()
+	cfg, _, err := image.DecodeConfig(f)
+	if err != nil || cfg.Width <= 0 || cfg.Height <= 0 {
+		return 0, 0
+	}
+	// 防御极端脏数据（例如把非图片当图片索引）
+	const maxDim = 100000
+	if cfg.Width > maxDim || cfg.Height > maxDim {
+		return 0, 0
+	}
+	return cfg.Width, cfg.Height
+}
+
+// dcrawDims 用 dcraw -i 快速识别 CR2 尺寸（只读元数据，不解码像素）。
+// dcraw 需系统安装；失败返回 0,0（与未提取一致，不阻塞扫描）。
+func dcrawDims(abs string) (int, int) {
+	tool := "dcraw"
+	if config.C.CR2Tool != "" && config.C.CR2Tool != "auto" {
+		tool = config.C.CR2Tool
+	}
+	if _, err := exec.LookPath(tool); err != nil {
+		return 0, 0
+	}
+	cmd := exec.Command(tool, "-i", "-v", abs)
+	out, err := cmd.Output()
+	if err != nil {
+		return 0, 0
+	}
+	return parseDcrawDims(string(out))
+}
+
+// parseDcrawDims 从 dcraw -i -v 输出解析 "Image size:  W x H" 行。
+func parseDcrawDims(out string) (int, int) {
+	for _, line := range strings.Split(out, "\n") {
+		if !strings.HasPrefix(line, "Image size:") {
+			continue
+		}
+		fields := strings.Fields(strings.TrimPrefix(line, "Image size:"))
+		if len(fields) < 3 || fields[1] != "x" {
+			return 0, 0
+		}
+		w, err1 := strconv.Atoi(fields[0])
+		h, err2 := strconv.Atoi(fields[2])
+		if err1 != nil || err2 != nil || w <= 0 || h <= 0 {
+			return 0, 0
+		}
+		return w, h
+	}
+	return 0, 0
+}
+
+func isHeif(ext string) bool {
+	return ext == ".heic" || ext == ".heif"
+}
+
+// heicDims 读 HEIC/HEIF 文件并解析 ISOBMFF 容器里的 ispe 属性盒拿宽高。
+// 路径：meta(full box) → iprp → ipco → ispe(full box: ver+flags + width + height)。
+// HEIC 一般几十 KB 到几 MB，整读代价可接受；解析失败返回 0,0。
+func heicDims(abs string) (int, int) {
+	data, err := os.ReadFile(abs)
+	if err != nil {
+		return 0, 0
+	}
+	return parseHeicDims(data)
+}
+
+// parseHeicDims 遍历 ISOBMFF 盒结构找第一个 ispe，返回其宽高。
+func parseHeicDims(data []byte) (int, int) {
+	w, h := walkIspe(data, 0, len(data))
+	return w, h
+}
+
+// walkIspe 在 [off,end) 区间内递归寻找 ispe 盒。
+func walkIspe(data []byte, off, end int) (int, int) {
+	for off+8 <= end {
+		size := int(be32(data[off:]))
+		typ := string(data[off+4 : off+8])
+		hdr := 8
+		if size == 1 { // largesize（64 位）
+			if off+16 > end {
+				return 0, 0
+			}
+			size = int(be64(data[off+8:]))
+			hdr = 16
+		}
+		if size < hdr || off+size > end {
+			return 0, 0
+		}
+		body := off + hdr
+		switch typ {
+		case "meta": // full box：跳过 version+flags 4 字节
+			if w, h := walkIspe(data, body+4, off+size); w > 0 {
+				return w, h
+			}
+		case "iprp", "ipco": // 普通容器盒
+			if w, h := walkIspe(data, body, off+size); w > 0 {
+				return w, h
+			}
+		case "ispe": // full box：ver+flags(4) + width(4) + height(4)
+			if body+12 <= off+size {
+				w := int(be32(data[body+4:]))
+				h := int(be32(data[body+8:]))
+				if w > 0 && h > 0 {
+					return w, h
+				}
+			}
+		}
+		off += size
+	}
+	return 0, 0
+}
+
+func be32(b []byte) uint32 {
+	return uint32(b[0])<<24 | uint32(b[1])<<16 | uint32(b[2])<<8 | uint32(b[3])
+}
+
+func be64(b []byte) uint64 {
+	return uint64(be32(b[:4]))<<32 | uint64(be32(b[4:]))
 }
 
 // HashFile 计算文件 SHA256（查重和缓存 key 用）。大文件流式计算。
