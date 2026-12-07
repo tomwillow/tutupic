@@ -20,3 +20,7 @@ scripts/scptest.txt
 .DS_Store
 Thumbs.db
 *.swp
+
+# 临时草稿 / 测试残留
+doc/SECTION11.md
+scptest.txt
