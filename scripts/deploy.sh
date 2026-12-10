@@ -1,5 +1,5 @@
 #!/bin/bash
-# tutupic 一键部署（Docker Compose）：构建镜像 + 启动容器 + 健康检查
+# tutupic 一键部署（Docker Compose）：构建前端 + 构建镜像 + 启动容器 + 健康检查
 # 用法：bash scripts/deploy.sh [--rebuild-index]
 #   --rebuild-index  删除索引库让容器启动时全量重建（会重扫 25k 文件，慎用）
 set -e
@@ -7,7 +7,7 @@ set -e
 ROOT="$(cd "$(dirname "$0")/.." && pwd)"
 cd "$ROOT"
 
-echo "=== [1/4] 准备显眼目录 ==="
+echo "=== [1/5] 准备显眼目录 ==="
 mkdir -p config data/cache data/trash
 if [ ! -f config/config.json ]; then
   cp config/config.example.json config/config.json
@@ -19,13 +19,21 @@ if [ "$1" = "--rebuild-index" ]; then
   echo "已删除索引库，容器启动将全量重建"
 fi
 
-echo "=== [2/4] 构建镜像 ==="
+echo "=== [2/5] 构建前端产物 ==="
+if [ ! -x frontend/node_modules/.bin/vue-tsc ]; then
+  echo "前端依赖缺失或不可执行，重新安装..."
+  rm -rf frontend/node_modules
+  npm --prefix frontend ci
+fi
+npm --prefix frontend run build
+
+echo "=== [3/5] 构建镜像 ==="
 docker compose build
 
-echo "=== [3/4] 启动容器 ==="
+echo "=== [4/5] 启动容器 ==="
 docker compose up -d
 
-echo "=== [4/4] 健康检查 ==="
+echo "=== [5/5] 健康检查 ==="
 sleep 3
 if curl -sf http://127.0.0.1:1025/api/stats >/dev/null; then
   echo "✅ 健康检查通过"

@@ -19,6 +19,109 @@ import (
 	"tutupic/internal/db"
 )
 
+// ---- 路径安全辅助 ----
+
+// safeRel 校验相对路径：拒绝空、绝对路径、.. 越界段。返回规范化后的相对路径。
+// 所有接收客户端 paths 的接口都必须先过这一关，防止 ../ 穿越到 PhotosRoot 之外。
+func safeRel(p string) (string, bool) {
+	p = strings.Trim(p, "/")
+	if p == "" {
+		return "", false
+	}
+	for _, seg := range strings.Split(p, "/") {
+		if seg == ".." || seg == "" {
+			return "", false
+		}
+	}
+	return filepath.FromSlash(p), true
+}
+
+// isSelfOrDescendant 判断 child 是否等于 parent 或位于其下（均为相对路径，/ 分隔）。
+func isSelfOrDescendant(child, parent string) bool {
+	c := strings.Trim(child, "/")
+	p := strings.Trim(parent, "/")
+	if p == "" {
+		return true // 根覆盖一切
+	}
+	return c == p || strings.HasPrefix(c, p+"/")
+}
+
+// coveredByEarlier 判断 rel 是否已被 seen 中某祖先覆盖（含自身）。
+func coveredByEarlier(rel string, seen map[string]bool) bool {
+	for s := range seen {
+		if isSelfOrDescendant(rel, s) {
+			return true
+		}
+	}
+	return false
+}
+
+// absOf 把相对路径（/ 或系统分隔符均可）拼到 PhotosRoot 下的绝对路径。
+func absOf(rel string) string {
+	return filepath.Join(config.C.PhotosRoot, filepath.FromSlash(rel))
+}
+
+// moveAcrossFS 把 src 移到 dst，兼容跨文件系统。
+// /data/photos（照片根）与 /data/trash（回收站）在部署里是两个独立 bind mount，
+// 内核视作不同文件系统，os.Rename 会返回 EXDEV 而失败。这里先尝试 rename（同 FS
+// 时原子且快），失败则回退为「逐文件复制 + 删除源」，保证删/恢复在跨 FS 下可用。
+func moveAcrossFS(src, dst string) error {
+	if err := os.Rename(src, dst); err == nil {
+		return nil
+	}
+	info, err := os.Stat(src)
+	if err != nil {
+		return err
+	}
+	if !info.IsDir() {
+		in, e := os.Open(src)
+		if e != nil {
+			return e
+		}
+		defer in.Close()
+		out, e := os.OpenFile(dst, os.O_CREATE|os.O_TRUNC|os.O_WRONLY, info.Mode())
+		if e != nil {
+			return e
+		}
+		_, e = io.Copy(out, in)
+		out.Close()
+		if e != nil {
+			return e
+		}
+		return os.Remove(src)
+	}
+	// 目录：先建目标树并复制每个文件，再删源树。
+	if e := os.MkdirAll(dst, info.Mode()); e != nil {
+		return e
+	}
+	walkErr := filepath.Walk(src, func(p string, fi os.FileInfo, e error) error {
+		if e != nil || p == src {
+			return e
+		}
+		rel, _ := filepath.Rel(src, p)
+		target := filepath.Join(dst, rel)
+		if fi.IsDir() {
+			return os.MkdirAll(target, fi.Mode())
+		}
+		in, e := os.Open(p)
+		if e != nil {
+			return e
+		}
+		defer in.Close()
+		out, e := os.OpenFile(target, os.O_CREATE|os.O_TRUNC|os.O_WRONLY, fi.Mode())
+		if e != nil {
+			return e
+		}
+		_, e = io.Copy(out, in)
+		out.Close()
+		return e
+	})
+	if walkErr != nil {
+		return walkErr
+	}
+	return os.RemoveAll(src)
+}
+
 // ---- 上传 ----
 
 // uploadCheck 秒传/续传检查：按 sha256 前缀 + 文件名判断已存在块。
@@ -165,6 +268,74 @@ type moveItem struct {
 	Path string `json:"path" binding:"required"`
 }
 
+// listFilesUnder 枚举路径下（含自身若为文件）所有文件的相对路径（/ 分隔）。
+// 用于「目录展开成一批文件」逐条维护 DB 索引与回收站 manifest。
+func listFilesUnder(rel string) []string {
+	var out []string
+	abs := absOf(rel)
+	info, err := os.Stat(abs)
+	if err != nil {
+		return out
+	}
+	if !info.IsDir() {
+		out = append(out, filepath.ToSlash(rel))
+		return out
+	}
+	filepath.Walk(abs, func(path string, fi os.FileInfo, err error) error {
+		if err != nil || fi == nil || fi.IsDir() {
+			return nil
+		}
+		r, e := filepath.Rel(config.C.PhotosRoot, path)
+		if e == nil {
+			out = append(out, filepath.ToSlash(r))
+		}
+		return nil
+	})
+	return out
+}
+
+// pathIsDir 判断相对路径当前是否是目录。
+func pathIsDir(rel string) bool {
+	info, err := os.Stat(absOf(rel))
+	return err == nil && info.IsDir()
+}
+
+// affectCount 预扫：选中路径展开后会影响多少文件（媒体多少、含几个目录），
+// 供前端删除前的二次确认展示，避免盲删整棵子树。
+func (s *Server) affectCount(c *gin.Context) {
+	var req struct {
+		Paths []string `json:"paths" binding:"required"`
+	}
+	if err := c.ShouldBindJSON(&req); err != nil {
+		c.JSON(400, gin.H{"error": err.Error()})
+		return
+	}
+	total, media, dirs := 0, 0, 0
+	dirNames := []string{}
+	seen := map[string]bool{}
+	for _, p := range req.Paths {
+		rel, ok := safeRel(p)
+		if !ok {
+			continue
+		}
+		if pathIsDir(rel) {
+			dirs++
+			dirNames = append(dirNames, filepath.Base(rel))
+		}
+		for _, f := range listFilesUnder(filepath.ToSlash(rel)) {
+			if seen[f] {
+				continue
+			}
+			seen[f] = true
+			total++
+			if config.IsMedia(strings.ToLower(filepath.Ext(f))) {
+				media++
+			}
+		}
+	}
+	c.JSON(200, gin.H{"count": total, "media": media, "dirs": dirs, "dir_names": dirNames})
+}
+
 // moveScan 预扫重名：列出目标目录中会重名的文件。
 func (s *Server) moveScan(c *gin.Context) {
 	var req struct {
@@ -175,14 +346,22 @@ func (s *Server) moveScan(c *gin.Context) {
 		c.JSON(400, gin.H{"error": err.Error()})
 		return
 	}
-	targetDir := filepath.Join(config.C.PhotosRoot, filepath.FromSlash(strings.Trim(req.Target, "/")))
+	targetRel := strings.Trim(req.Target, "/")
+	targetDir := filepath.Join(config.C.PhotosRoot, filepath.FromSlash(targetRel))
 	var conflicts []gin.H
 	var ok []string
 	for _, p := range req.Paths {
-		if _, err := os.Stat(filepath.Join(targetDir, filepath.Base(p))); err == nil {
-			conflicts = append(conflicts, gin.H{"path": p, "name": filepath.Base(p)})
+		rel, okPath := safeRel(p)
+		if !okPath {
+			continue
+		}
+		if _, err := os.Stat(absOf(rel)); err != nil {
+			continue
+		}
+		if _, err := os.Stat(filepath.Join(targetDir, filepath.Base(rel))); err == nil {
+			conflicts = append(conflicts, gin.H{"path": filepath.ToSlash(rel), "name": filepath.Base(rel)})
 		} else {
-			ok = append(ok, p)
+			ok = append(ok, filepath.ToSlash(rel))
 		}
 	}
 	c.JSON(200, gin.H{"conflicts": conflicts, "ok_count": len(ok)})
@@ -202,16 +381,35 @@ func (s *Server) moveExecute(c *gin.Context) {
 	if req.Conflict == "" {
 		req.Conflict = "skip"
 	}
-	targetDir := filepath.Join(config.C.PhotosRoot, filepath.FromSlash(strings.Trim(req.Target, "/")))
+	targetRel := strings.Trim(req.Target, "/")
+	targetDir := filepath.Join(config.C.PhotosRoot, filepath.FromSlash(targetRel))
 	if err := os.MkdirAll(targetDir, 0755); err != nil {
 		c.JSON(500, gin.H{"error": err.Error()})
 		return
 	}
-	moved, skipped := 0, 0
+	moved, skipped, backedUp := 0, 0, 0
 	for _, p := range req.Paths {
-		src := filepath.Join(config.C.PhotosRoot, filepath.FromSlash(p))
-		name := filepath.Base(p)
+		relFS, okPath := safeRel(p)
+		if !okPath {
+			skipped++
+			continue
+		}
+		rel := filepath.ToSlash(relFS)
+		// 兜底：禁止把目录移进自己或自己的后代
+		if pathIsDir(relFS) && isSelfOrDescendant(targetRel, rel) {
+			skipped++
+			continue
+		}
+		src := absOf(relFS)
+		if _, err := os.Stat(src); err != nil {
+			skipped++
+			continue
+		}
+		name := filepath.Base(relFS)
 		dst := filepath.Join(targetDir, name)
+		isDir := pathIsDir(relFS)
+
+		// 覆盖策略：目录与文件一致。覆盖目录前先把「目标子树」逐条移入回收站写 manifest。
 		if _, err := os.Stat(dst); err == nil {
 			switch req.Conflict {
 			case "skip":
@@ -227,9 +425,13 @@ func (s *Server) moveExecute(c *gin.Context) {
 					}
 				}
 			case "overwrite":
-				os.Remove(dst)
+				// 目标已存在：备份到回收站（含整棵子树），不物理删除
+				dstRel, _ := filepath.Rel(config.C.PhotosRoot, dst)
+				n := moveToTrash(filepath.ToSlash(dstRel))
+				backedUp += n
 			}
 		}
+
 		if err := os.Rename(src, dst); err != nil {
 			skipped++
 			continue
@@ -240,11 +442,22 @@ func (s *Server) moveExecute(c *gin.Context) {
 			os.Rename(side, sideDst)
 		}
 		moved++
-		// 更新 DB 路径
-		rel, _ := filepath.Rel(config.C.PhotosRoot, dst)
-		db.DB.Exec(`UPDATE assets SET path=? WHERE path=?`, filepath.ToSlash(rel), p)
+
+		// DB 路径维护：目录展开成一批文件，逐条 UPDATE（方案 A）。
+		dstRelFS, _ := filepath.Rel(config.C.PhotosRoot, dst)
+		dstRelSlash := filepath.ToSlash(dstRelFS)
+		if isDir {
+			// 子树里每个文件的新路径 = dstRelSlash + 相对子树内的尾段；旧路径 = rel + 同尾段
+			for _, f := range listFilesUnder(dstRelSlash) {
+				tail := strings.TrimPrefix(f, dstRelSlash)
+				old := rel + tail
+				db.DB.Exec(`UPDATE assets SET path=? WHERE path=?`, f, old)
+			}
+		} else {
+			db.DB.Exec(`UPDATE assets SET path=? WHERE path=?`, dstRelSlash, rel)
+		}
 	}
-	c.JSON(200, gin.H{"moved": moved, "skipped": skipped})
+	c.JSON(200, gin.H{"moved": moved, "skipped": skipped, "backed_up": backedUp})
 }
 
 func sidecars(abs string) []string {
@@ -278,6 +491,55 @@ func contains(ss []string, s string) bool {
 
 // ---- 删除 / 回收站 ----
 
+// moveToTrash 把一个已校验的相对路径（文件或目录）移进当日回收站。
+// 磁盘整棵 os.Rename 一次；manifest 逐条记录其中每个文件的「文件名 + 原始相对路径」，
+// DB 逐条删索引（目录 = 展开成一批文件，方案 A）。返回移入回收站的文件数。
+func moveToTrash(relSlash string) int {
+	rel := strings.Trim(relSlash, "/")
+	abs := absOf(filepath.FromSlash(rel))
+	info, err := os.Stat(abs)
+	if err != nil {
+		return 0
+	}
+	trashDate := filepath.Join(config.C.TrashDir, time.Now().Format("2006.01.02"))
+	os.MkdirAll(trashDate, 0755)
+
+	// 先枚举叶子文件（rename 后原路径即失效）
+	var leaves []string
+	if info.IsDir() {
+		leaves = listFilesUnder(rel)
+	} else {
+		leaves = []string{rel}
+	}
+
+	// 整棵/单个 mv 一次；当天同名目标加后缀避免覆盖先前已删项
+	dst := filepath.Join(trashDate, filepath.Base(rel))
+	if _, e := os.Stat(dst); e == nil {
+		dst = filepath.Join(trashDate, fmt.Sprintf("%s_%d", filepath.Base(rel), time.Now().UnixNano()))
+	}
+	if err := moveAcrossFS(abs, dst); err != nil {
+		return 0
+	}
+
+	manifest := trashDate + ".manifest"
+	if f, e := os.OpenFile(manifest, os.O_APPEND|os.O_CREATE|os.O_WRONLY, 0644); e == nil {
+		for _, leaf := range leaves {
+			fmt.Fprintf(f, "%s\t%s\n", filepath.Base(leaf), leaf)
+		}
+		f.Close()
+	}
+	for _, leaf := range leaves {
+		db.DeleteByPath(leaf)
+	}
+	// 文件的 sidecar 同行；目录的 sidecar 已随整棵 mv 带走
+	if !info.IsDir() {
+		for _, side := range sidecars(abs) {
+			moveAcrossFS(side, filepath.Join(trashDate, filepath.Base(side)))
+		}
+	}
+	return len(leaves)
+}
+
 func (s *Server) deleteAssets(c *gin.Context) {
 	var req struct {
 		Paths []string `json:"paths" binding:"required"`
@@ -286,24 +548,20 @@ func (s *Server) deleteAssets(c *gin.Context) {
 		c.JSON(400, gin.H{"error": err.Error()})
 		return
 	}
-	trashDate := filepath.Join(config.C.TrashDir, time.Now().Format("2006.01.02"))
-	os.MkdirAll(trashDate, 0755)
 	moved := 0
+	seen := map[string]bool{}
 	for _, p := range req.Paths {
-		src := filepath.Join(config.C.PhotosRoot, filepath.FromSlash(p))
-		dst := filepath.Join(trashDate, filepath.Base(p))
-		if err := os.Rename(src, dst); err == nil {
-			// 记录原始相对路径到一个 manifest，供恢复
-			manifest := trashDate + ".manifest"
-			f, _ := os.OpenFile(manifest, os.O_APPEND|os.O_CREATE|os.O_WRONLY, 0644)
-			fmt.Fprintf(f, "%s\t%s\n", filepath.Base(p), p)
-			f.Close()
-			db.DeleteByPath(p)
-			for _, side := range sidecars(src) {
-				os.Rename(side, filepath.Join(trashDate, filepath.Base(side)))
-			}
-			moved++
+		relFS, ok := safeRel(p)
+		if !ok {
+			continue
 		}
+		rel := filepath.ToSlash(relFS)
+		// 去重：父目录与子项同时出现时，父目录会带走子项，跳过子项避免 manifest 重复
+		if coveredByEarlier(rel, seen) {
+			continue
+		}
+		seen[rel] = true
+		moved += moveToTrash(rel)
 	}
 	c.JSON(200, gin.H{"moved_to_trash": moved})
 }
@@ -330,8 +588,13 @@ func (s *Server) restoreAssets(c *gin.Context) {
 		return
 	}
 	restored := 0
+	type renameEntry struct {
+		From string `json:"from"`
+		To   string `json:"to"`
+	}
+	renamed := []renameEntry{}
 	for _, name := range req.Names {
-		// 从 manifest 找原始路径
+		// 从 manifest 找原始路径（按文件名匹配，与删除时写入格式一致）
 		orig := ""
 		filepath.Walk(config.C.TrashDir, func(path string, info os.FileInfo, err error) error {
 			if err != nil || !strings.HasSuffix(path, ".manifest") {
@@ -351,21 +614,38 @@ func (s *Server) restoreAssets(c *gin.Context) {
 		if orig == "" {
 			continue
 		}
+		relFS, ok := safeRel(orig)
+		if !ok {
+			continue
+		}
 		// 找回收站里实际文件
 		filepath.Walk(config.C.TrashDir, func(path string, info os.FileInfo, err error) error {
 			if err != nil || info.IsDir() || info.Name() != name {
 				return nil
 			}
-			dst := filepath.Join(config.C.PhotosRoot, filepath.FromSlash(orig))
+			dst := absOf(relFS)
 			os.MkdirAll(filepath.Dir(dst), 0755)
-			if err := os.Rename(path, dst); err == nil {
+			// 恢复统一「重命名加后缀」，绝不覆盖现有文件（Q18=②）
+			if _, e := os.Stat(dst); e == nil {
+				base := strings.TrimSuffix(name, filepath.Ext(name))
+				ext := filepath.Ext(name)
+				for i := 1; ; i++ {
+					candidate := filepath.Join(filepath.Dir(dst), fmt.Sprintf("%s_恢复%d%s", base, i, ext))
+					if _, e := os.Stat(candidate); os.IsNotExist(e) {
+						dst = candidate
+						break
+					}
+				}
+				renamed = append(renamed, renameEntry{From: name, To: filepath.Base(dst)})
+			}
+			if err := moveAcrossFS(path, dst); err == nil {
 				restored++
 			}
 			return nil
 		})
 	}
 	s.Scanner.ScanFull(nil)
-	c.JSON(200, gin.H{"restored": restored})
+	c.JSON(200, gin.H{"restored": restored, "renamed": renamed})
 }
 
 func (s *Server) purgeTrash(c *gin.Context) {

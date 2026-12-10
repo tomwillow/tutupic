@@ -7,6 +7,7 @@ import FileView from './components/FileView.vue'
 import Viewer from './components/Viewer.vue'
 import UploadPanel from './components/UploadPanel.vue'
 import TrashPanel from './components/TrashPanel.vue'
+import { toasts } from './toast'
 
 // 从 URL 初始化（刷新可恢复 tab/分类/目录）
 const initial = parseState(window.location.search)
@@ -17,6 +18,15 @@ const showUpload = ref(initial.upload)
 const showTrash = ref(initial.trash)
 const showSettings = ref(false)
 const stats = ref<Record<string, number>>({})
+
+// 文件视图选择态：控制底部 tabbar 与选择控件互斥
+const fileViewRef = ref<InstanceType<typeof FileView> | null>(null)
+const fileSelectMode = ref(false)
+const fileSelCount = ref(0)
+function onFileSelection(s: { selectMode: boolean; count: number; total: number }) {
+  fileSelectMode.value = s.selectMode
+  fileSelCount.value = s.count
+}
 
 // 查看器状态
 const viewerOpen = ref(false)
@@ -54,8 +64,15 @@ function openViewer(list: Asset[], index: number, origin: 'photo' | 'file') {
 
 function onViewerClosed(currentPath: string) {
   viewerOpen.value = false
+  // 定位到退出瞬间查看器正在显示的那张（Q3=a）
   highlightPath.value = currentPath
   setTimeout(() => { highlightPath.value = '' }, 3000)
+}
+
+// 文件视图文件夹行「看图」：切到照片视图并把分类设为该文件夹路径
+function onViewPhotos(folderPath: string) {
+  category.value = folderPath
+  tab.value = 'photo'
 }
 
 // 逐层返回：任何内层状态开着就先关它（history.back 回到上一个状态），否则交给浏览器退站
@@ -75,7 +92,13 @@ function onPopState() {
       if (i >= 0) viewerIndex.value = i
     }
   } else if (viewerOpen.value) {
+    // 浏览器返回键关闭查看器：补齐定位（仅文件视图来源，Q4=a）
+    const p = viewerOrigin.value === 'file' ? (viewerList.value[viewerIndex.value]?.path || '') : ''
     viewerOpen.value = false
+    if (p) {
+      highlightPath.value = p
+      setTimeout(() => { highlightPath.value = '' }, 3000)
+    }
   } else if (s.upload && !showUpload.value) {
     showUpload.value = true
   } else if (s.trash && !showTrash.value) {
@@ -96,6 +119,8 @@ function syncFromURL() {
   showUpload.value = s.upload
   showTrash.value = s.trash
   if (!s.view) viewerOpen.value = false
+  // 离开文件 tab 时清掉选择态，避免底部选择条残留
+  if (s.tab !== 'file') { fileSelectMode.value = false; fileSelCount.value = 0 }
 }
 
 async function loadStats() {
@@ -108,6 +133,7 @@ onMounted(() => {
 })
 // 状态变化 → 写 URL（查看器/面板开关、tab、分类、目录）
 watch([tab, category, dir, viewerOpen, showUpload, showTrash], pushURL)
+watch(tab, (t) => { if (t !== 'file') { fileSelectMode.value = false; fileSelCount.value = 0 } })
 watch([showUpload, showTrash], () => { if (showUpload.value || showTrash.value) loadStats() })
 </script>
 
@@ -125,8 +151,9 @@ watch([showUpload, showTrash], () => { if (showUpload.value || showTrash.value) 
     <main class="main">
       <Timeline v-if="tab === 'photo'" @open="openViewer" :highlight="highlightPath"
                 :category="category" @category-change="category = $event" />
-      <FileView v-else-if="tab === 'file'" @open="openViewer" :highlight="highlightPath"
-                :dir="dir" @dir-change="dir = $event" />
+      <FileView v-else-if="tab === 'file'" ref="fileViewRef" @open="openViewer" :highlight="highlightPath"
+                :dir="dir" @dir-change="dir = $event" @view-photos="onViewPhotos"
+                @selection-change="onFileSelection" />
       <div v-else class="placeholder">
         <div class="placeholder-icon">🧭</div>
         <h2>发现</h2>
@@ -134,7 +161,7 @@ watch([showUpload, showTrash], () => { if (showUpload.value || showTrash.value) 
       </div>
     </main>
 
-    <nav class="tabbar">
+    <nav class="tabbar" v-if="!(tab === 'file' && fileSelectMode)">
       <button :class="{ active: tab === 'photo' }" @click="tab = 'photo'">
         <span class="ico">▦</span><span>照片</span>
       </button>
@@ -145,6 +172,20 @@ watch([showUpload, showTrash], () => { if (showUpload.value || showTrash.value) 
         <span class="ico">🧭</span><span>发现</span>
       </button>
     </nav>
+    <!-- 文件选择态：替换底部 tabbar 的文件选择控件 -->
+    <nav class="tabbar sel-actions" v-else>
+      <button :disabled="fileSelCount === 0" @click="fileViewRef?.openMove()">
+        <span class="ico">📦</span><span>移动到…</span>
+      </button>
+      <button class="danger" :disabled="fileSelCount === 0" @click="fileViewRef?.doDelete()">
+        <span class="ico">🗑</span><span>删除</span>
+      </button>
+    </nav>
+
+    <!-- 全局 toast -->
+    <div class="toast-host">
+      <div v-for="t in toasts" :key="t.id" class="toast-item">{{ t.text }}</div>
+    </div>
 
     <Viewer v-if="viewerOpen" :list="viewerList" :index="viewerIndex" :origin="viewerOrigin"
             @close="onViewerClosed" />

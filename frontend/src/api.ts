@@ -57,11 +57,13 @@ export const api = {
   moveScan: (paths: string[], target: string) =>
     req<{ conflicts: any[]; ok_count: number }>('/api/move/scan', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ paths, target }) }),
   moveExecute: (paths: string[], target: string, conflict: string) =>
-    req<{ moved: number; skipped: number }>('/api/move/execute', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ paths, target, conflict }) }),
+    req<{ moved: number; skipped: number; backed_up: number }>('/api/move/execute', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ paths, target, conflict }) }),
+  affectCount: (paths: string[]) =>
+    req<{ count: number; media: number; dirs: number; dir_names: string[] }>('/api/affect-count', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ paths }) }),
   deleteAssets: (paths: string[]) =>
     req<{ moved_to_trash: number }>('/api/delete', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ paths }) }),
   trash: () => req<{ items: any[] }>('/api/trash'),
-  restore: (names: string[]) => req<{ restored: number }>('/api/trash/restore', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ names }) }),
+  restore: (names: string[]) => req<{ restored: number; renamed: { from: string; to: string }[] }>('/api/trash/restore', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ names }) }),
   purge: () => req<{ purged: number }>('/api/trash/purge', { method: 'POST' }),
 }
 

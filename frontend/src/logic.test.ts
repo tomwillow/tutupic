@@ -3,6 +3,8 @@ import {
   resolveSwipe, isTap, groupByDate, parseState, buildQuery, defaultState, visibleRange,
   trackTransform, loadScrollTop, shouldQueueReload, canLoadMore, overscrollReveal, isAtBottom,
   settleSwipe, centerSlideIndex, trackTransition, COMMIT_FREEZE_FRAMES,
+  buildCategoryOptions,
+  buildBreadcrumbs, normalizeSelection, toggleAllSelected, filterMoveTargets,
   type ViewState,
 } from './logic'
 
@@ -224,5 +226,100 @@ describe('翻页提交时不透明度过渡钳制（防二次跳变）', () => {
   })
   it('提交后需跨至少 2 个渲染帧再恢复过渡，不能用 nextTick 同帧恢复', () => {
     expect(COMMIT_FREEZE_FRAMES).toBeGreaterThanOrEqual(2)
+  })
+})
+
+describe('buildCategoryOptions：照片视图层级下拉', () => {
+  it('根目录（全部）只有「全部」+ 顶层子目录，不显示「当前目录」', () => {
+    expect(buildCategoryOptions('全部', [
+      { name: '旅行', path: '旅行' },
+      { name: '家人', path: '家人' },
+    ])).toEqual([
+      { value: '全部', label: '全部' },
+      { value: '旅行', label: '- 旅行' },
+      { value: '家人', label: '- 家人' },
+    ])
+  })
+  it('非根目录：全部 → 当前目录 → 直接子目录，子目录 value 用完整路径', () => {
+    expect(buildCategoryOptions('旅行/2023', [
+      { name: '东京', path: '旅行/2023/东京' },
+      { name: '京都', path: '旅行/2023/京都' },
+    ])).toEqual([
+      { value: '全部', label: '全部' },
+      { value: '旅行/2023', label: '当前目录' },
+      { value: '旅行/2023/东京', label: '- 东京' },
+      { value: '旅行/2023/京都', label: '- 京都' },
+    ])
+  })
+  it('非根但无子目录时仍保留「全部 + 当前目录」', () => {
+    expect(buildCategoryOptions('空目录', [])).toEqual([
+      { value: '全部', label: '全部' },
+      { value: '空目录', label: '当前目录' },
+    ])
+  })
+})
+
+describe('面包屑分段（全路径）', () => {
+  it('根路径只有一级 /', () => {
+    expect(buildBreadcrumbs('')).toEqual([{ name: '/', path: '' }])
+  })
+  it('多级路径逐级累积 path', () => {
+    expect(buildBreadcrumbs('旅行/2023/东京')).toEqual([
+      { name: '/', path: '' },
+      { name: '旅行', path: '旅行' },
+      { name: '2023', path: '旅行/2023' },
+      { name: '东京', path: '旅行/2023/东京' },
+    ])
+  })
+  it('容忍首尾与连续斜杠', () => {
+    expect(buildBreadcrumbs('/a//b/')).toEqual([
+      { name: '/', path: '' },
+      { name: 'a', path: 'a' },
+      { name: 'b', path: 'a/b' },
+    ])
+  })
+})
+
+describe('normalizeSelection：剔除被选目录的后代', () => {
+  it('目录与后代同选时只留目录', () => {
+    expect(normalizeSelection(['a', 'a/b.jpg', 'a/sub/c.jpg'])).toEqual(['a'])
+  })
+  it('不含后代时原样保留', () => {
+    expect(normalizeSelection(['a/b.jpg', 'c/d.jpg'])).toEqual(['a/b.jpg', 'c/d.jpg'])
+  })
+  it('多个祖先各自生效', () => {
+    expect(normalizeSelection(['a', 'a/x', 'b', 'b/y', 'c'])).toEqual(['a', 'b', 'c'])
+  })
+  it('空集与顺序无关', () => {
+    expect(normalizeSelection([])).toEqual([])
+    expect(normalizeSelection(['a/b', 'a'])).toEqual(['a'])
+  })
+  it('仅前缀相同但不构成父子（a 与 ab）不误删', () => {
+    expect(normalizeSelection(['a', 'ab', 'abc/x']).sort()).toEqual(['a', 'ab', 'abc/x'])
+  })
+})
+
+describe('toggleAllSelected：全选 / 取消全选', () => {
+  it('未全选 → 全选', () => {
+    expect(toggleAllSelected(['a', 'b', 'c'], 2)).toEqual(['a', 'b', 'c'])
+  })
+  it('已全选 → 清空', () => {
+    expect(toggleAllSelected(['a', 'b'], 2)).toEqual([])
+  })
+  it('空列表 → 空', () => {
+    expect(toggleAllSelected([], 0)).toEqual([])
+  })
+})
+
+describe('filterMoveTargets：移动目标过滤自身及后代', () => {
+  it('剔除自身与后代，保留兄弟与祖先', () => {
+    const dirs = ['', 'a', 'a/sub', 'a/sub/deep', 'a/sibling', 'b', 'b/x']
+    expect(filterMoveTargets(dirs, ['a/sub'])).toEqual(['', 'a', 'a/sibling', 'b', 'b/x'])
+  })
+  it('多个选中目录各自的树都被剔除', () => {
+    expect(filterMoveTargets(['', 'a', 'a/x', 'b', 'b/y', 'c'], ['a', 'b'])).toEqual(['', 'c'])
+  })
+  it('未选目录时原样返回', () => {
+    expect(filterMoveTargets(['', 'a', 'b'], [])).toEqual(['', 'a', 'b'])
   })
 })

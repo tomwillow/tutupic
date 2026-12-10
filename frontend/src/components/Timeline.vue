@@ -3,6 +3,7 @@ import { ref, onMounted, onUnmounted, watch, computed, nextTick } from 'vue'
 import { api, type Asset } from '../api'
 import {
   groupByDate, loadScrollTop, shouldQueueReload, canLoadMore, overscrollReveal, isAtBottom,
+  buildCategoryOptions, type CategoryOption,
 } from '../logic'
 
 const props = defineProps<{ highlight: string; category: string }>()
@@ -11,7 +12,7 @@ const emit = defineEmits<{
   'category-change': [c: string]
 }>()
 
-const categories = ref<string[]>(['全部'])
+const categories = ref<CategoryOption[]>([{ value: '全部', label: '全部' }])
 const items = ref<Asset[]>([])
 const total = ref(0)
 const loading = ref(false)
@@ -30,10 +31,17 @@ const atEnd = computed(() => items.value.length >= total.value && total.value > 
 let pendingReload = false // 加载中被切分类时排队重载
 
 async function loadCategories() {
+  // 层级下拉：全部 → 当前目录（非根时）→ 当前目录的直接子目录
+  // category 是完整路径（看图按钮从文件视图跳来时设为文件夹路径），
+  // 用 files(category) 拿直接子目录；根（全部）时 files('') 给顶层目录。
+  const p = props.category === '全部' ? '' : props.category
   try {
-    const r = await api.categories()
-    categories.value = r.categories
-  } catch (e) { /* 用默认 */ }
+    const r = await api.files(p)
+    categories.value = buildCategoryOptions(props.category, r.dirs)
+  } catch (e) {
+    // files 接口 404（目录刚被删等）时至少保留「全部 + 当前目录」
+    categories.value = buildCategoryOptions(props.category, [])
+  }
 }
 
 async function load(reset = true) {
@@ -147,14 +155,14 @@ onUnmounted(() => {
     window.removeEventListener('mouseup', onMouseUp)
   }
 })
-watch(() => props.category, () => load())
+watch(() => props.category, () => { load(); loadCategories() })
 </script>
 
 <template>
   <div class="timeline" ref="scroller">
     <div class="tl-toolbar">
       <select :value="category" class="cat-select" @change="emit('category-change', ($event.target as HTMLSelectElement).value)">
-        <option v-for="c in categories" :key="c" :value="c">{{ c }}</option>
+        <option v-for="c in categories" :key="c.value" :value="c.value">{{ c.label }}</option>
       </select>
       <span class="tl-count">{{ items.length }} / {{ total }} 张</span>
     </div>

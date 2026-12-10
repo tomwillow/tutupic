@@ -1,6 +1,7 @@
 <script setup lang="ts">
 import { ref, onMounted } from 'vue'
 import { api } from '../api'
+import { toast } from '../toast'
 
 const emit = defineEmits<{ close: [] }>()
 const items = ref<any[]>([])
@@ -18,13 +19,17 @@ function toggle(name: string) {
 }
 async function restore() {
   const r = await api.restore([...selected.value])
-  alert(`已恢复 ${r.restored} 个`)
+  // 恢复统一「重命名加后缀」，绝不覆盖现有目录 → 逐条提示新名字
+  if (r.renamed && r.renamed.length) {
+    for (const x of r.renamed) toast(`为避免覆盖，已恢复为「${x.to}」`)
+  }
+  toast(`已恢复 ${r.restored} 个`)
   load()
 }
 async function purge() {
   if (!confirm('彻底清空回收站？此操作不可恢复。')) return
   const r = await api.purge()
-  alert(`已彻底删除 ${r.purged} 个`)
+  toast(`已彻底删除 ${r.purged} 个`)
   load()
 }
 onMounted(load)

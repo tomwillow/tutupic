@@ -75,6 +75,25 @@ export function buildQuery(s: ViewState): string {
   return str ? '?' + str : ''
 }
 
+export interface CategoryOption { value: string; label: string }
+
+/**
+ * 照片视图分类下拉的选项构造。
+ * 顺序固定：全部 → 当前目录（仅非根时）→ 当前目录的直接子目录（"- " 前缀）。
+ * subdirs 来自 api.files(path).dirs：name 为相对名、path 为完整路径，
+ * 完整路径直接作为 value，保证下钻时 category 与 files.path 一致。
+ */
+export function buildCategoryOptions(category: string, subdirs: { name: string; path: string }[]): CategoryOption[] {
+  const opts: CategoryOption[] = [{ value: '全部', label: '全部' }]
+  if (category && category !== '全部') {
+    opts.push({ value: category, label: '当前目录' })
+  }
+  for (const d of subdirs) {
+    opts.push({ value: d.path, label: `- ${d.name}` })
+  }
+  return opts
+}
+
 /**
  * 长列表窗口渲染：根据滚动位置算出应渲染的索引范围 [start, end)。
  * buffer 是视口上下额外保留的项数，避免快速滚动露白。
@@ -163,4 +182,57 @@ export function overscrollReveal(startY: number, currentY: number, max = 72): nu
 /** 是否已滚动到底部（tol 为像素容差，容忍小数舍入）。 */
 export function isAtBottom(scrollTop: number, clientHeight: number, scrollHeight: number, tol = 4): boolean {
   return scrollTop + clientHeight >= scrollHeight - tol
+}
+
+// === 文件视图：选择模式纯函数 ===
+
+export interface Crumb { name: string; path: string }
+
+/**
+ * 全路径分段：'' → 仅根 '/'；'a/b' → '/', 'a', 'a/b'。
+ * 每段 name 为显示名，path 为可跳转的完整逻辑路径（根为 ''）。
+ */
+export function buildBreadcrumbs(path: string): Crumb[] {
+  const segs = path.split('/').filter(Boolean)
+  const out: Crumb[] = [{ name: '/', path: '' }]
+  let acc = ''
+  for (const s of segs) {
+    acc = acc ? acc + '/' + s : s
+    out.push({ name: s, path: acc })
+  }
+  return out
+}
+
+/**
+ * 归一化选中集：若某祖先路径已选中，剔除其所有后代（目录与文件）。
+ * 用于移动/删除提交前去重，避免「选了目录又选了它下面的文件」重复处理。
+ * 纯字符串前缀判断——文件不会有后代，故无需知道类型信息。
+ */
+export function normalizeSelection(selected: string[]): string[] {
+  const set = new Set(selected)
+  const out: string[] = []
+  for (const p of set) {
+    let covered = false
+    for (const q of set) {
+      if (q !== p && p.startsWith(q + '/')) { covered = true; break }
+    }
+    if (!covered) out.push(p)
+  }
+  return out
+}
+
+/** 全选按钮的下一步：已全选 → 清空；否则 → 全选。 */
+export function toggleAllSelected(allPaths: string[], selectedCount: number): string[] {
+  return allPaths.length > 0 && selectedCount === allPaths.length ? [] : [...allPaths]
+}
+
+/** 移动目标过滤：剔除自身及其后代目录，防止把目录移进自己/子目录。 */
+export function filterMoveTargets(dirs: string[], selectedDirs: string[]): string[] {
+  const blocked = new Set(selectedDirs)
+  return dirs.filter(d => {
+    for (const b of blocked) {
+      if (d === b || d.startsWith(b + '/')) return false
+    }
+    return true
+  })
 }

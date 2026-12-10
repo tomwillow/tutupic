@@ -60,20 +60,37 @@ input, select { font: inherit; border: 1px solid var(--border); border-radius: 8
 .bottom-strip span { white-space: nowrap; }
 
 /* 文件视图 */
-.fv-toolbar { display: flex; gap: 8px; align-items: center; flex-wrap: wrap; margin-bottom: 12px; }
-.fv-toolbar .spacer { flex: 1; }
-.crumb { color: var(--muted); font-size: 13px; flex: 1; min-width: 100px; }
+.fv-topbar { display: flex; gap: 8px; align-items: center; margin-bottom: 12px; }
+/* 全路径面包屑：横向滚动，隐藏滚动条，允许拖动 */
+.fv-crumbs { display: flex; align-items: center; gap: 2px; flex: 1; min-width: 0; overflow-x: auto; white-space: nowrap; scrollbar-width: none; }
+.fv-crumbs::-webkit-scrollbar { display: none; }
+.fv-crumb { border: 0; background: transparent; padding: 4px 6px; color: var(--accent); font-size: 14px; flex: none; }
+.fv-crumb.current { color: var(--text); font-weight: 600; cursor: default; }
+.fv-crumb-sep { color: var(--muted); font-size: 13px; flex: none; }
+.fv-select-btn { flex: none; }
+.fv-selinfo { display: flex; gap: 8px; align-items: center; flex: none; }
+.fv-selcount { font-size: 13px; color: var(--text); white-space: nowrap; }
 .fv-list { background: var(--surface); border-radius: 10px; border: 1px solid var(--border); overflow: hidden; }
 .fv-item { display: flex; align-items: center; gap: 10px; padding: 8px 12px; border-bottom: 1px solid var(--border); cursor: pointer; min-height: 48px; }
 .fv-item:last-child { border-bottom: 0; }
 .fv-item:hover { background: #fafbfc; }
-.fv-item.selected { background: #fff0f0; }
+.fv-item.selected { background: #ffe9e9; }
+.fv-item input[type=checkbox] { flex: none; width: 18px; height: 18px; accent-color: var(--accent); }
 .fv-item .ico { font-size: 18px; }
 .fv-item .name { flex: 1; word-break: break-all; }
 .fv-item .size { color: var(--muted); font-size: 12px; }
+.fv-item.not-media .name { color: #4a5058; }
+.fv-item .view-photos { flex: none; padding: 4px 12px; font-size: 13px; color: var(--accent); border-color: #f5c8c8; }
+.fv-item.dir .name { flex: 1; }
 .fv-item .thumb { width: 48px; height: 48px; flex: none; border-radius: 4px; overflow: hidden; background: #eee; display: grid; place-items: center; }
 .fv-item .thumb img { width: 100%; height: 100%; object-fit: cover; }
-.selbar { position: sticky; bottom: 60px; margin-top: 12px; background: #333; color: #fff; padding: 10px; border-radius: 8px; text-align: center; }
+/* 底部文件选择控件（替换 tabbar） */
+.tabbar.sel-actions button { color: var(--text); }
+.tabbar.sel-actions button.danger { color: #c0392b; }
+
+/* 全局 toast */
+.toast-host { position: fixed; left: 50%; bottom: 76px; transform: translateX(-50%); z-index: 200; display: flex; flex-direction: column; align-items: center; gap: 8px; pointer-events: none; }
+.toast-item { background: rgba(30,32,36,.92); color: #fff; padding: 9px 16px; border-radius: 20px; font-size: 13px; max-width: 86vw; box-shadow: 0 4px 16px rgba(0,0,0,.2); line-height: 1.4; }
 
 /* 浮层 */
 .modal-mask, .drawer-mask { position: fixed; inset: 0; background: rgba(0,0,0,.45); z-index: 50; display: grid; place-items: center; }
