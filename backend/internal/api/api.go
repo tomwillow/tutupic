@@ -83,6 +83,15 @@ func (s *Server) categories(c *gin.Context) {
 	c.JSON(200, gin.H{"categories": append([]string{"全部"}, cats...)})
 }
 
+// parentDir 返回相对路径的父目录；无父级时返回空串（根）。
+func parentDir(rel string) string {
+	rel = strings.Trim(rel, "/")
+	if i := strings.LastIndex(rel, "/"); i >= 0 {
+		return rel[:i]
+	}
+	return ""
+}
+
 func (s *Server) timeline(c *gin.Context) {
 	category := c.Query("category")
 	limit, _ := strconv.Atoi(c.DefaultQuery("limit", "200"))
@@ -93,6 +102,21 @@ func (s *Server) timeline(c *gin.Context) {
 		return
 	}
 	total, _ := db.CountAssets(category)
+
+	// 索引自愈：某分类首屏查空、但磁盘上可能有图（目录被改名/外部改动导致 DB 过时），
+	// 按磁盘真相重扫父目录（覆盖改名前后的兄弟路径）后重查。只在空结果时触发，
+	// 正常有数据的分类零额外开销。重扫失败不影响原结果返回。
+	if offset == 0 && total == 0 && category != "" && category != "全部" {
+		target := parentDir(category)
+		if target == "" {
+			target = category
+		}
+		if _, _, e := scanner.ReconcileCategory(target); e == nil {
+			assets, _ = db.Timeline(category, limit, offset)
+			total, _ = db.CountAssets(category)
+		}
+	}
+
 	out := make([]gin.H, 0, len(assets))
 	for _, a := range assets {
 		out = append(out, assetJSON(a))
@@ -119,7 +143,9 @@ func (s *Server) files(c *gin.Context) {
 		c.JSON(404, gin.H{"error": "目录不存在"})
 		return
 	}
-	var dirs, files []gin.H
+	// 初始化为空切片：nil slice 会被 JSON 序列化成 null，前端读 .length/.map 会崩。
+	dirs := make([]gin.H, 0)
+	files := make([]gin.H, 0)
 	for _, e := range entries {
 		name := e.Name()
 		if strings.HasPrefix(name, ".") {

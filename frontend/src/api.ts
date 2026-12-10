@@ -26,7 +26,8 @@ export const api = {
   categories: () => req<{ categories: string[] }>('/api/categories'),
   timeline: (category = '全部', limit = 300, offset = 0) =>
     req<{ items: Asset[]; total: number }>(`/api/timeline?category=${encodeURIComponent(category)}&limit=${limit}&offset=${offset}`),
-  files: (path = '') => req<{ path: string; dirs: { name: string; path: string }[]; files: any[] }>(`/api/files?path=${encodeURIComponent(path)}`),
+  // dirs/files 标可选：后端历史 bug 可能返回 null，调用方需 ?? [] 防御
+  files: (path = '') => req<{ path: string; dirs?: { name: string; path: string }[]; files?: any[] }>(`/api/files?path=${encodeURIComponent(path)}`),
   detail: (path: string) => req<any>(`/api/detail?path=${encodeURIComponent(path)}`),
   stats: () => req<Record<string, number>>('/api/stats'),
   promoteTasks: (paths: string[]) =>

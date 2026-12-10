@@ -45,8 +45,10 @@ function emitSel() {
 
 async function load() {
   const r = await api.files(path.value)
-  dirs.value = r.dirs
-  files.value = r.files
+  // 防御后端偶发 null 字段（历史 bug：nil slice 序列化为 null），
+  // 否则 total/allPaths 等 computed 读 .length/.map 会崩，导致点击无响应。
+  dirs.value = r.dirs ?? []
+  files.value = r.files ?? []
   // 只清选择集，不退出选择模式（移动/删除后刷新不误踢出）
   selected.value = new Set()
   emitSel()

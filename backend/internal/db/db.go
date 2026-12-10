@@ -102,6 +102,30 @@ func DeleteByPath(rel string) error {
 	return err
 }
 
+// PathsUnderPrefix 返回位于目录前缀 prefix 之下的所有索引路径。
+// 用 Go 层做 "/" 边界前缀判断，而不是 SQL LIKE —— 避免目录名里的 _ % 被
+// 当成 LIKE 通配符（如 "2025 猫手机" 不能误匹配 "2025-2026 猫手机"）。
+func PathsUnderPrefix(prefix string) ([]string, error) {
+	prefix = strings.Trim(prefix, "/")
+	rows, err := DB.Query(`SELECT path FROM assets`)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var out []string
+	for rows.Next() {
+		var p string
+		if err := rows.Scan(&p); err != nil {
+			return nil, err
+		}
+		p = strings.Trim(p, "/")
+		if prefix == "" || p == prefix || strings.HasPrefix(p, prefix+"/") {
+			out = append(out, p)
+		}
+	}
+	return out, rows.Err()
+}
+
 // GetByPath 按相对路径取资产。
 func GetByPath(rel string) (*Asset, error) {
 	a := &Asset{}

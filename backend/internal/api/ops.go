@@ -230,7 +230,7 @@ func uploadTmpDir(sha string) string {
 // ---- 目录 ----
 
 func (s *Server) listDirs(c *gin.Context) {
-	var dirs []string
+	dirs := make([]string, 0) // 避免空结果序列化为 null
 	filepath.Walk(config.C.PhotosRoot, func(path string, info os.FileInfo, err error) error {
 		if err != nil || !info.IsDir() {
 			return nil
@@ -271,7 +271,7 @@ type moveItem struct {
 // listFilesUnder 枚举路径下（含自身若为文件）所有文件的相对路径（/ 分隔）。
 // 用于「目录展开成一批文件」逐条维护 DB 索引与回收站 manifest。
 func listFilesUnder(rel string) []string {
-	var out []string
+	out := make([]string, 0)
 	abs := absOf(rel)
 	info, err := os.Stat(abs)
 	if err != nil {
@@ -348,8 +348,8 @@ func (s *Server) moveScan(c *gin.Context) {
 	}
 	targetRel := strings.Trim(req.Target, "/")
 	targetDir := filepath.Join(config.C.PhotosRoot, filepath.FromSlash(targetRel))
-	var conflicts []gin.H
-	var ok []string
+	conflicts := make([]gin.H, 0) // 避免空结果序列化为 null
+	ok := make([]string, 0)
 	for _, p := range req.Paths {
 		rel, okPath := safeRel(p)
 		if !okPath {
@@ -461,7 +461,7 @@ func (s *Server) moveExecute(c *gin.Context) {
 }
 
 func sidecars(abs string) []string {
-	var out []string
+	out := make([]string, 0)
 	dir := filepath.Dir(abs)
 	base := strings.TrimSuffix(filepath.Base(abs), filepath.Ext(abs))
 	for _, ext := range []string{".xmp", ".picasa.ini", ".BridgeSort"} {
@@ -567,7 +567,7 @@ func (s *Server) deleteAssets(c *gin.Context) {
 }
 
 func (s *Server) listTrash(c *gin.Context) {
-	var out []gin.H
+	out := make([]gin.H, 0) // 避免空结果序列化为 null
 	filepath.Walk(config.C.TrashDir, func(path string, info os.FileInfo, err error) error {
 		if err != nil || info.IsDir() || strings.HasSuffix(path, ".manifest") {
 			return nil

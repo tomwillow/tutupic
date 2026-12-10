@@ -37,7 +37,7 @@ async function loadCategories() {
   const p = props.category === '全部' ? '' : props.category
   try {
     const r = await api.files(p)
-    categories.value = buildCategoryOptions(props.category, r.dirs)
+    categories.value = buildCategoryOptions(props.category, r.dirs ?? [])
   } catch (e) {
     // files 接口 404（目录刚被删等）时至少保留「全部 + 当前目录」
     categories.value = buildCategoryOptions(props.category, [])
