@@ -110,18 +110,24 @@ function onMoveDone(movedPaths: string[]) {
   dirs.value = dirs.value.filter(d => !movedPaths.includes(d.path))
 }
 
-/** 删除：公共预扫 + 确认 + 入回收站；成功后就地移除。 */
-async function doDelete() {
-  if (!selected.value.size) return
-  const paths = normalizeSelection([...selected.value])
-  if (!(await deleteSelected(paths))) return
+/** 就地移除已删除/已搬走的项（供查看器内删除同步调用）。 */
+function syncRemoved(paths: string[]) {
+  if (!paths.length) return
   removePaths(paths)
   files.value = files.value.filter(f => !paths.includes(f.path))
   dirs.value = dirs.value.filter(d => !paths.includes(d.path))
 }
 
+/** 删除：公共预扫 + 确认 + 入回收站；成功后就地移除。 */
+async function doDelete() {
+  if (!selected.value.size) return
+  const paths = normalizeSelection([...selected.value])
+  if (!(await deleteSelected(paths))) return
+  syncRemoved(paths)
+}
+
 // 供 App 底部选择控件调用
-defineExpose({ openMove, doDelete })
+defineExpose({ openMove, doDelete, syncRemoved })
 
 watch(() => props.highlight, async (p) => {
   if (!p) return

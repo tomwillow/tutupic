@@ -85,6 +85,15 @@ function onViewerClosed(currentPath: string) {
   setTimeout(() => { highlightPath.value = '' }, 3000)
 }
 
+// 查看器内删除成功：同步底层视图数据源 + 查看器列表。
+// 必须两处都改——照片视图 viewerList 与 Timeline.items 是同一引用，
+// 文件视图 viewerList 是 openMedia 时的拷贝，与 FileView.files 独立。
+function onViewerDeleted(path: string) {
+  viewerList.value = viewerList.value.filter(a => a.path !== path)
+  if (viewerOrigin.value === 'photo') timelineRef.value?.removePaths([path])
+  else fileViewRef.value?.syncRemoved([path])
+}
+
 // 文件视图文件夹行「看图」：切到照片视图并把分类设为该文件夹路径
 function onViewPhotos(folderPath: string) {
   category.value = folderPath
@@ -201,7 +210,7 @@ watch([showUpload, showTrash], () => { if (showUpload.value || showTrash.value) 
     </div>
 
     <Viewer v-if="viewerOpen" :list="viewerList" :index="viewerIndex" :origin="viewerOrigin"
-            @close="onViewerClosed" />
+            @close="onViewerClosed" @deleted="onViewerDeleted" />
     <UploadPanel v-if="showUpload" @close="showUpload = false" />
     <TrashPanel v-if="showTrash" @close="showTrash = false" />
     <div v-if="showSettings" class="modal-mask" @click.self="showSettings = false">

@@ -1,14 +1,18 @@
 <script setup lang="ts">
-import { ref, computed, watch, onMounted, onUnmounted } from 'vue'
+import { ref, computed, watch, onMounted, onUnmounted, nextTick } from 'vue'
 import { api, originalUrl, videoUrl, previewUrl, type Asset } from '../api'
 import { resolveSwipe, isTap, trackTransform, settleSwipe, COMMIT_FREEZE_FRAMES } from '../logic'
+import { deleteSelected } from '../composables/useAssetActions'
 
 const props = defineProps<{
   list: Asset[]
   index: number
   origin: 'photo' | 'file'
 }>()
-const emit = defineEmits<{ close: [currentPath: string] }>()
+const emit = defineEmits<{
+  close: [currentPath: string]
+  deleted: [path: string]
+}>()
 
 const idx = ref(props.index)
 const immersive = ref(false)
@@ -44,7 +48,8 @@ function imgSrcOf(a: Asset | null) {
   return a.media_type === 'cr2' || a.media_type === 'image' ? originalUrl(a.path) : previewUrl(a.path)
 }
 
-watch(idx, async () => {
+// 监听当前项而非 idx：删除后父级替换 list、同一 idx 指向下一张时也要刷新详情
+watch(() => current.value?.path, async () => {
   resetView()
   await loadDetail()
   if (isVideo.value) { originalLoading.value = false; originalReady.value = false; return }
@@ -65,6 +70,31 @@ async function loadDetail() {
 function close() {
   if (scale.value > 1) { resetView(); return }
   emit('close', current.value?.path || '')
+}
+
+// 删除当前项：与文件/照片视图走同一条公共链路（确认 + affectCount + /api/delete 回收站）。
+// 删除成功后通知父级同步底层数据源，并就地翻到相邻的下一张；删空则退出查看器。
+const deleting = ref(false)
+async function onDelete() {
+  if (deleting.value) return
+  const path = current.value?.path
+  if (!path) return
+  deleting.value = true
+  try {
+    if (!(await deleteSelected([path]))) return // 取消确认 / 失败 → 什么都不做
+    // 记录删除前是否末尾项，供跳转决策（父级同步 list 后 idx 会落在已删项位置）
+    const wasLast = idx.value >= props.list.length - 1
+    emit('deleted', path)
+    await nextTick() // 等父级用新 list 刷新 props.list
+    if (props.list.length === 0) {
+      emit('close', '')
+      return
+    }
+    // 删中间项：新 list 里同一 idx 已是下一张，无需动；删末尾项：回退到新的最后一张
+    if (wasLast && idx.value > props.list.length - 1) idx.value = props.list.length - 1
+  } finally {
+    deleting.value = false
+  }
 }
 
 // === 两阶段翻页：先动画到相邻图居中，再无过渡提交 idx（避免闪现） ===
@@ -262,7 +292,7 @@ onUnmounted(() => { window.removeEventListener('keydown', onKey); clearSettle() 
     <button v-if="idx < list.length - 1" class="nav right" @click="go(1)">›</button>
 
     <div class="vbottom">
-      <button class="vbtn" @click="close">删除</button>
+      <button class="vbtn" :disabled="deleting" @click="onDelete">{{ deleting ? '删除中…' : '删除' }}</button>
       <button class="vbtn" @click="infoOpen = !infoOpen">更多</button>
     </div>
 

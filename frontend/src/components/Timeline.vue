@@ -149,16 +149,22 @@ function onMoveDone(movedPaths: string[]) {
   items.value = items.value.filter(a => !movedPaths.includes(a.path))
 }
 
-async function doDelete() {
-  if (!selected.value.size) return
-  const paths = [...selected.value]
-  if (!(await deleteSelected(paths))) return
+/** 就地移除已删除/已搬走的资产（供查看器内删除同步调用）。 */
+function removePaths(paths: string[]) {
+  if (!paths.length) return
   selRemovePaths(paths)
   bulk.removePaths(paths)
   items.value = items.value.filter(a => !paths.includes(a.path))
 }
 
-defineExpose({ openMove, doDelete })
+async function doDelete() {
+  if (!selected.value.size) return
+  const paths = [...selected.value]
+  if (!(await deleteSelected(paths))) return
+  removePaths(paths)
+}
+
+defineExpose({ openMove, doDelete, removePaths })
 
 // 高亮定位：查看器返回后滚动到当前图片
 watch(() => props.highlight, async (p) => {
