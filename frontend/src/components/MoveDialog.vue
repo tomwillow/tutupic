@@ -8,6 +8,7 @@ import { api } from '../api'
 import { toast } from '../toast'
 import { partitionNoOp } from '../logic'
 import { setLastMoveTarget } from '../composables/useAssetActions'
+import { useDirList } from '../composables/useDirList'
 import DirBrowser from './DirBrowser.vue'
 
 const props = defineProps<{
@@ -27,6 +28,14 @@ const conflicts = ref<any[]>([])
 const noOpCount = ref(0)
 const busy = ref(false)
 
+// 目标浏览目录：对话框自己持有数据源（DirBrowser 只渲染），打开时按 initial/fallbacks 加载。
+const {
+  path: browsePath, dirs: browseDirs, files: browseFiles, load: loadDir,
+} = useDirList({
+  // initial 失效降级：目标目录同步跟着降级，避免把文件搬向不存在的目录
+  onDegraded: (p) => { moveTarget.value = p },
+})
+
 function close() { emit('update:show', false) }
 
 watch(() => props.show, (v) => {
@@ -34,7 +43,11 @@ watch(() => props.show, (v) => {
   moveTarget.value = props.initial
   conflicts.value = []
   noOpCount.value = partitionNoOp(props.paths, props.initial).noOp.length
+  loadDir(props.initial, props.fallbacks)
 })
+
+/** 点击目录行：在对话框自己的数据源上加载（fallbacks 只用于首次定位） */
+function onBrowseNavigate(p: string) { loadDir(p) }
 
 watch(moveTarget, (t) => {
   conflicts.value = [] // 换目标清掉旧冲突，确认时重新预扫
@@ -92,11 +105,13 @@ async function resolve(strategy: string) {
       <h2>移动到目录</h2>
       <p class="hint pick-hint">浏览选择目标目录：点文件夹进入，点「选择」定为目标。</p>
       <DirBrowser
-        :initial="initial"
-        :fallbacks="fallbacks"
+        :path="browsePath"
+        :dirs="browseDirs"
+        :files="browseFiles"
         action-label="选择"
         :target="moveTarget"
         :is-blocked="blocked"
+        @navigate="onBrowseNavigate"
         @action="moveTarget = $event"
       />
       <p class="pick-target">目标目录：<b>/{{ moveTarget || '(根)' }}</b></p>

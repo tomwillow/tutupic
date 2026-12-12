@@ -1,8 +1,9 @@
 <script setup lang="ts">
-import { ref, computed, watch } from 'vue'
-import { api, type Asset } from '../api'
+import { ref, watch, onMounted } from 'vue'
+import { type Asset } from '../api'
 import { normalizeSelection } from '../logic'
 import { useSelection } from '../composables/useSelection'
+import { useDirList } from '../composables/useDirList'
 import { deleteSelected, prepareMoveContext } from '../composables/useAssetActions'
 import MoveDialog from './MoveDialog.vue'
 import DirBrowser from './DirBrowser.vue'
@@ -15,17 +16,17 @@ const emit = defineEmits<{
   'selection-change': [s: { selectMode: boolean; count: number; total: number }]
 }>()
 
-const path = ref(props.dir || '')
-// 数据镜像：DirBrowser 加载后回填，供 useSelection 与 openMedia 使用。
-const dirs = ref<{ name: string; path: string }[]>([])
-const files = ref<any[]>([])
+// 唯一数据源：目录内容由本视图持有并直接喂给 DirBrowser（渲染源 === 数据源）。
+// 删除/移动后就地过滤同一份数组，渲染立即跟随，不再有「父级过滤副本、子组件仍渲染原件」的问题。
+const { path, dirs, files, total, allPaths, load, removePaths: removeItems } = useDirList({
+  // 每次加载完成只清选择集，不退出选择模式（移动/删除后刷新不误踢出）
+  onLoaded: () => clearSelection(),
+})
+
 const moveInitial = ref('')
 const moveFallbacks = ref<string[]>([])
 const moveBlocked = ref<(p: string) => boolean>(() => false)
 const showMove = ref(false)
-
-const total = computed(() => dirs.value.length + files.value.length)
-const allPaths = computed(() => [...dirs.value.map(d => d.path), ...files.value.map(f => f.path)])
 
 // 公共选择层：三类行（媒体 / 非媒体 / 文件夹）一视同仁，长按或「选择」进入。
 const {
@@ -39,15 +40,10 @@ const {
   onChange: (s) => emit('selection-change', s),
 })
 
-// DirBrowser 每次加载完成回填镜像；只清选择集，不退出选择模式（移动/删除后刷新不误踢出）。
-function onLoaded(p: { dirs: { name: string; path: string }[]; files: any[] }) {
-  dirs.value = p.dirs
-  files.value = p.files
-  clearSelection()
-}
+// 目录导航：DirBrowser 只上报点击，加载由本视图在唯一数据源上完成
 function onNavigate(p: string) {
-  path.value = p
   exitSelectMode()
+  load(p)
   emit('dir-change', p)
 }
 function viewPhotos(d: string) { emit('view-photos', d) }
@@ -63,10 +59,11 @@ function openMedia(f: any) {
     preview_url: `/api/thumb?path=${encodeURIComponent(x.path)}&size=1024`,
   }))
   const idx = list.findIndex(x => x.path === f.path)
+  if (idx < 0) return   // 已被移走/删除的残留行（理论上不该出现，防呆）
   emit('open', list, idx, 'file')
 }
 
-/** 打开移动对话框：不再调用 api.dirs()（全树扫描的慢源），目录数据由 DirBrowser 逐层加载。 */
+/** 打开移动对话框：不再调用 api.dirs()（全树扫描的慢源），目录数据由 useDirList 逐层加载。 */
 function openMove() {
   if (!selected.value.size) return
   const ctx = prepareMoveContext(normalizeSelection([...selected.value]), path.value)
@@ -76,21 +73,15 @@ function openMove() {
   showMove.value = true
 }
 
-/** 移动完成：就地移除被搬走的路径，保留当前目录其余内容与滚动位置。 */
-function onMoveDone(movedPaths: string[]) {
-  if (!movedPaths.length) return
-  removePaths(movedPaths)
-  files.value = files.value.filter(f => !movedPaths.includes(f.path))
-  dirs.value = dirs.value.filter(d => !movedPaths.includes(d.path))
-}
-
-/** 就地移除已删除/已搬走的项（供查看器内删除同步调用）。 */
+/** 就地移除已删除/已搬走的项：过滤唯一数据源，渲染与计数同步更新。 */
 function syncRemoved(paths: string[]) {
   if (!paths.length) return
-  removePaths(paths)
-  files.value = files.value.filter(f => !paths.includes(f.path))
-  dirs.value = dirs.value.filter(d => !paths.includes(d.path))
+  removePaths(paths)     // 选择集 / 计数
+  removeItems(paths)     // 数据源 → DirBrowser 立即少一行
 }
+
+/** 移动完成：与删除同一条同步路径。 */
+function onMoveDone(movedPaths: string[]) { syncRemoved(movedPaths) }
 
 /** 删除：公共预扫 + 确认 + 入回收站；成功后就地移除。 */
 async function doDelete() {
@@ -102,16 +93,21 @@ async function doDelete() {
 
 defineExpose({ openMove, doDelete, syncRemoved })
 
-// 外部（URL/popstate）改变目录时同步：DirBrowser watch initial 会重载，这里只同步路径与选择态。
+// 外部（URL/popstate）改变目录时同步：与本视图当前目录不同才加载，避免回环重载。
 watch(() => props.dir, (d) => {
-  if (d !== undefined && d !== path.value) { exitSelectMode(); path.value = d }
+  if (d === undefined || d === path.value) return
+  exitSelectMode()
+  load(d)
 })
+onMounted(() => load(props.dir || ''))
 </script>
 
 <template>
   <div class="fileview">
     <DirBrowser
-      :initial="path"
+      :path="path"
+      :dirs="dirs"
+      :files="files"
       :highlight="highlight"
       :select-mode="selectMode"
       :selected="selected"
@@ -119,7 +115,6 @@ watch(() => props.dir, (d) => {
       :on-touch-start-h="onTouchStart"
       :on-touch-end-h="onTouchEnd"
       :on-touch-move-h="onTouchMove"
-      @loaded="onLoaded"
       @navigate="onNavigate"
       @toggle="onToggle"
       @action="viewPhotos"

@@ -69,7 +69,7 @@
 **5.2 全路径面包屑**
 - 删除「↑上级」「🏠根」两个按钮，改为全路径；第一级 `/`，分隔符 `/`，每段可点直达，当前段不可点。
 - 层级过深时横向滚动，进入目录自动滚到最右，允许横向拖动查看。
-- 点击任一级跳转 = 清空选择 + 退出多选；`navigate()` 与 `watch(props.dir)` 均显式退出，但 `load()` 本身只清选择集（移动/删除后刷新不误踢出多选）。
+- 点击任一级跳转 = 清空选择 + 退出多选；`navigate()` 与 `watch(props.dir)` 均显式退出，但单层加载本身只清选择集（加载完成回调里 `clearSelection()`，移动/删除后刷新不误踢出多选）。
 - 浏览器返回 / 刷新 / popstate 直接退出并清空，不弹「放弃选择」确认。
 - 路径是相对 `PhotosRoot` 的逻辑路径，前端自行 split。
 
@@ -95,6 +95,12 @@
 - Toast（两处，新增轻量全局 toast，替代 `alert`）：覆盖完成 → `已覆盖，原目录已备份到回收站（N 个文件）`；恢复完成 → `为避免覆盖，已恢复为「XXX_恢复1」`。
 - `paths` 是相对路径拼 `filepath.Join(PhotosRoot, rel)`（`api.go:114-116`），实现时补 `..` 穿越校验。
 - 核对 `restore` 的 `filepath.Walk`（`ops.go:336/355`）与「manifest 逐条记子文件」格式兼容。
+
+**5.7 目录数据所有权（唯一数据源，与照片视图对齐）**
+- 单层目录的 `dirs/files` 由消费方持有（`composables/useDirList.ts`：`load` / `removePaths` / `total` / `allPaths`），`DirBrowser` 退化为纯渲染组件（`props: path/dirs/files` + `navigate` 等事件），不再自己 `api.files()`。
+- 删除 / 移动成功后就地过滤**同一份数组**（`useDirList.removePaths`），渲染源 === 数据源，DOM 立即少行 —— 与 `Timeline.items` 同构。不接受「父级过滤副本、子组件仍渲染原件」的双份状态（曾导致文件视图删完行不动、而照片视图正常）。
+- 文件视图与移动对话框各建一个 `useDirList` 实例；移动对话框的 `initial` 失效降级时同步把目标目录改成降级后的目录，避免「搬向不存在的目录」。
+- 文件视图查看器里的 `list` 仍是 `openMedia` 时的拷贝（与数据源独立），删除后由 `Viewer.deleted → FileView.syncRemoved` 回写数据源；`openMedia` 对 `index === -1`（残留行）直接返回。
 
 **5.7 测试覆盖**
 - `frontend/src/logic.test.ts` 原有 45 例**无一条覆盖多选**，补三组纯函数测试：选中集归一化（剔除被选目录后代）、面包屑分段、全选 / 取消全选态。
