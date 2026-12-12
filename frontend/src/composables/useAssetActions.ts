@@ -1,8 +1,13 @@
 // 移动/删除公共动作：两个视图共用。
 // 移动对话框 UI 在 MoveDialog.vue；这里封装删除（预扫 + 二次确认 + 回收站）与移动目标准备。
+import { ref } from 'vue'
 import { api } from '../api'
 import { toast } from '../toast'
-import { filterMoveTargets } from '../logic'
+
+/** 会话级记忆：上次成功移动的目标目录（Q3/Q5）。模块级 ref，刷新即失效，两视图共享。仅移动成功后写。 */
+const lastMoveTarget = ref<string>('')
+export function getLastMoveTarget() { return lastMoveTarget.value }
+export function setLastMoveTarget(p: string) { lastMoveTarget.value = p }
 
 /** 删除选中的 paths 到回收站。返回是否真的执行了（用户确认且非空）。 */
 export async function deleteSelected(paths: string[]): Promise<boolean> {
@@ -22,14 +27,20 @@ export async function deleteSelected(paths: string[]): Promise<boolean> {
   return true
 }
 
-/** 文件视图：按选中目录算出移动目标（剔除自身及后代），并取默认上级目录。 */
-export function fileMoveTargets(
-  selectedPaths: string[], dirs: string[], currentDir: string,
-  isDir: (p: string) => boolean,
-) {
-  const selectedDirs = selectedPaths.filter(isDir)
-  const targets = filterMoveTargets(dirs, selectedDirs)
-  const parts = currentDir.split('/').filter(Boolean)
-  parts.pop()
-  return { targets, defaultTarget: parts.join('/') }
+/**
+ * 构造移动对话框的导航上下文（Q6/Q8/Q9）。
+ * - blocked：被移动项自身及其后代目录不可选为目标（按钮禁用但仍显示，Q10）。
+ *   文件路径不会等于任何目录目标，故无需 isDir 回调、一视同仁即可。
+ * - initial 优先级：上次成功目标 > 当前目录 > 根；若被 blocked 则降级。
+ * - fallbacks：initial 目录失效（后端 404）时 DirBrowser 依次降级的候选。
+ */
+export function prepareMoveContext(selectedPaths: string[], currentDir: string) {
+  const blocked = (p: string) => selectedPaths.some(b => p === b || p.startsWith(b + '/'))
+  let initial = getLastMoveTarget() || currentDir || ''
+  if (blocked(initial)) initial = currentDir && !blocked(currentDir) ? currentDir : ''
+  const fallbacks: string[] = []
+  for (const c of [currentDir, '']) {
+    if (c !== initial && !fallbacks.includes(c) && !blocked(c)) fallbacks.push(c)
+  }
+  return { initial, fallbacks, blocked }
 }

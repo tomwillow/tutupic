@@ -7,7 +7,7 @@ import {
 } from '../logic'
 import { useSelection } from '../composables/useSelection'
 import { useBulkSelect } from '../composables/useBulkSelect'
-import { deleteSelected } from '../composables/useAssetActions'
+import { deleteSelected, prepareMoveContext } from '../composables/useAssetActions'
 import MoveDialog from './MoveDialog.vue'
 
 const props = defineProps<{ highlight: string; category: string }>()
@@ -48,10 +48,11 @@ const bulk = useBulkSelect()
 // 全 UI 冻结跟随批量模态：模态在则冻结，关掉则解冻。
 watch(() => bulk.state.value.active, (v) => emit('freeze', v))
 
-// 移动对话框：照片视图 targets 全量不过滤（Q7）
+// 移动对话框：照片视图不过滤自身及后代（Q7）；导航上下文由 prepareMoveContext 算好。
 const showMove = ref(false)
-const moveTargets = ref<string[]>([])
-const defaultMoveTarget = ref('')
+const moveInitial = ref('')
+const moveFallbacks = ref<string[]>([])
+const moveBlocked = ref<(p: string) => boolean>(() => false)
 
 // 触底拖拽「已到底」分割条
 const endReveal = ref(0)          // 当前露出的高度（px）
@@ -133,12 +134,14 @@ async function onBulkRetry() {
   if (result === 'done') setSelection(loaded.map(a => a.path))
 }
 
-async function openMove() {
+function openMove() {
   if (!selected.value.size) return
-  const r = await api.dirs()
-  // Q7/Q13：照片视图不过滤，全量目录；默认目标取当前分类（非「全部」时），否则根。
-  moveTargets.value = r.dirs ?? []
-  defaultMoveTarget.value = props.category === '全部' ? '' : props.category
+  // 不再调用 api.dirs()（全树扫描的慢源）。照片视图当前目录取分类（「全部」视为根）。
+  const currentDir = props.category === '全部' ? '' : props.category
+  const ctx = prepareMoveContext([...selected.value], currentDir)
+  moveInitial.value = ctx.initial
+  moveFallbacks.value = ctx.fallbacks
+  moveBlocked.value = ctx.blocked
   showMove.value = true
 }
 
@@ -293,8 +296,9 @@ watch(() => props.category, () => {
     <MoveDialog
       v-model:show="showMove"
       :paths="[...selected]"
-      :targets="moveTargets"
-      :default-target="defaultMoveTarget"
+      :initial="moveInitial"
+      :fallbacks="moveFallbacks"
+      :blocked="moveBlocked"
       @done="onMoveDone"
     />
 
