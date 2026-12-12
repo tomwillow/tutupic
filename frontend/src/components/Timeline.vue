@@ -242,7 +242,7 @@ watch(() => props.category, () => {
 
 <template>
   <div class="timeline" ref="scroller">
-    <div class="tl-toolbar">
+    <div class="tl-toolbar sticky-top">
       <template v-if="!selectMode">
         <select :value="category" class="cat-select" @change="emit('category-change', ($event.target as HTMLSelectElement).value)">
           <option v-for="c in categories" :key="c.value" :value="c.value">{{ c.label }}</option>

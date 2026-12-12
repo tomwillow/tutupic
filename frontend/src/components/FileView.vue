@@ -140,7 +140,7 @@ onMounted(load)
 
 <template>
   <div class="fileview">
-    <div class="fv-topbar">
+    <div class="fv-topbar sticky-top">
       <!-- 全路径面包屑：每段可点，当前段不可点；横向滚动 -->
       <div class="fv-crumbs" ref="crumbsEl">
         <template v-for="(c, i) in crumbs" :key="c.path || '__root'">
