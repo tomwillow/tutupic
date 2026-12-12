@@ -5,6 +5,7 @@ import {
   settleSwipe, centerSlideIndex, trackTransition, COMMIT_FREEZE_FRAMES,
   buildCategoryOptions,
   buildBreadcrumbs, normalizeSelection, toggleAllSelected, filterMoveTargets,
+  parentDir, isNoOpMove, partitionNoOp, pageBatches, estimateEtaMs,
   type ViewState,
 } from './logic'
 
@@ -321,5 +322,63 @@ describe('filterMoveTargets：移动目标过滤自身及后代', () => {
   })
   it('未选目录时原样返回', () => {
     expect(filterMoveTargets(['', 'a', 'b'], [])).toEqual(['', 'a', 'b'])
+  })
+})
+
+describe('parentDir / isNoOpMove：同源移动判定', () => {
+  it('父目录提取：多级 / 根级 / 无斜杠', () => {
+    expect(parentDir('a/b/c.jpg')).toBe('a/b')
+    expect(parentDir('c.jpg')).toBe('')
+    expect(parentDir('旅行/2023/东京/a.jpg')).toBe('旅行/2023/东京')
+  })
+  it('同源 = no-op，跨源不是', () => {
+    expect(isNoOpMove('a/b.jpg', 'a')).toBe(true)
+    expect(isNoOpMove('b.jpg', '')).toBe(true)
+    expect(isNoOpMove('a/b.jpg', 'c')).toBe(false)
+    expect(isNoOpMove('a/b.jpg', '')).toBe(false)
+  })
+})
+
+describe('partitionNoOp：按 no-op 切分', () => {
+  it('同源项进 noOp，跨源进 toMove', () => {
+    const r = partitionNoOp(['a/1.jpg', 'a/2.jpg', 'b/3.jpg', 'root.jpg'], 'a')
+    expect(r.noOp).toEqual(['a/1.jpg', 'a/2.jpg'])
+    expect(r.toMove).toEqual(['b/3.jpg', 'root.jpg'])
+  })
+  it('全部同源时 toMove 为空', () => {
+    const r = partitionNoOp(['a/1.jpg', 'a/2.jpg'], 'a')
+    expect(r.toMove).toEqual([])
+    expect(r.noOp.length).toBe(2)
+  })
+})
+
+describe('pageBatches：全选分批加载', () => {
+  it('整除时按整页切', () => {
+    expect(pageBatches(600, 300)).toEqual([
+      { offset: 0, limit: 300 }, { offset: 300, limit: 300 },
+    ])
+  })
+  it('尾批不足一页', () => {
+    expect(pageBatches(750, 300)).toEqual([
+      { offset: 0, limit: 300 }, { offset: 300, limit: 300 }, { offset: 600, limit: 150 },
+    ])
+  })
+  it('总数不足一页 / 为 0', () => {
+    expect(pageBatches(120, 300)).toEqual([{ offset: 0, limit: 120 }])
+    expect(pageBatches(0, 300)).toEqual([])
+  })
+})
+
+describe('estimateEtaMs：全选进度预估', () => {
+  it('线性外推：300 项用 3s，剩 300 → 约 3s', () => {
+    expect(estimateEtaMs(3000, 300, 600)).toBe(3000)
+  })
+  it('完成过半 → 剩余时间减半', () => {
+    expect(estimateEtaMs(3000, 450, 600)).toBe(1000)
+  })
+  it('未完成 / 无耗时返回 0，调用方显示计算中', () => {
+    expect(estimateEtaMs(3000, 0, 600)).toBe(0)
+    expect(estimateEtaMs(0, 300, 600)).toBe(0)
+    expect(estimateEtaMs(3000, 600, 600)).toBe(0)
   })
 })

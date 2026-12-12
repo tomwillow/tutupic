@@ -88,6 +88,20 @@ input, select { font: inherit; border: 1px solid var(--border); border-radius: 8
 .tabbar.sel-actions button { color: var(--text); }
 .tabbar.sel-actions button.danger { color: #c0392b; }
 
+/* 照片网格选择态 */
+.cell.selected { outline: 3px solid var(--accent); outline-offset: -3px; }
+.cell-check { position: absolute; top: 5px; right: 5px; width: 20px; height: 20px; accent-color: var(--accent); z-index: 2; }
+
+/* 全 UI 冻结遮罩：盖住顶栏/tabbar/主内容，但批量模态在其之上 */
+.freeze-mask { position: fixed; inset: 0; background: rgba(0,0,0,.32); z-index: 60; }
+.bulk-mask { z-index: 80; }
+.bulk-modal { width: min(380px, 90vw); }
+.bulk-progress { font-size: 15px; font-weight: 600; margin: 8px 0; }
+.bulk-bar { height: 8px; border-radius: 4px; background: var(--border); overflow: hidden; }
+.bulk-bar-fill { height: 100%; background: var(--accent); transition: width .2s ease; }
+.bulk-error { color: #c0392b; font-size: 13px; word-break: break-all; }
+.bulk-actions { display: flex; gap: 8px; justify-content: flex-end; margin-top: 18px; }
+
 /* 全局 toast */
 .toast-host { position: fixed; left: 50%; bottom: 76px; transform: translateX(-50%); z-index: 200; display: flex; flex-direction: column; align-items: center; gap: 8px; pointer-events: none; }
 .toast-item { background: rgba(30,32,36,.92); color: #fff; padding: 9px 16px; border-radius: 20px; font-size: 13px; max-width: 86vw; box-shadow: 0 4px 16px rgba(0,0,0,.2); line-height: 1.4; }
@@ -154,4 +168,16 @@ input, select { font: inherit; border: 1px solid var(--border); border-radius: 8
   .main { padding: 8px 8px 72px; }
   .grid { grid-template-columns: repeat(4, 1fr); }
   .nav { display: none; } /* 手机用滑动 */
+}
+
+/* 触屏设备：屏蔽浏览器原生长按菜单/文字选中/点击高亮，让 500ms 自定义长按独占。
+   PC（pointer: fine）不受影响——保留右键存图与文字复制。 */
+@media (pointer: coarse) {
+  .cell, .cell img, .video-thumb, .video-thumb img,
+  .fv-item, .fv-item .thumb, .fv-item .thumb img {
+    -webkit-touch-callout: none;
+    -webkit-user-select: none;
+    user-select: none;
+    -webkit-tap-highlight-color: transparent;
+  }
 }

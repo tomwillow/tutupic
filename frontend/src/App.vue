@@ -4,6 +4,7 @@ import { api, type Asset } from './api'
 import { parseState, buildQuery, type ViewState } from './logic'
 import Timeline from './components/Timeline.vue'
 import FileView from './components/FileView.vue'
+import SelectionBar from './components/SelectionBar.vue'
 import Viewer from './components/Viewer.vue'
 import UploadPanel from './components/UploadPanel.vue'
 import TrashPanel from './components/TrashPanel.vue'
@@ -19,14 +20,29 @@ const showTrash = ref(initial.trash)
 const showSettings = ref(false)
 const stats = ref<Record<string, number>>({})
 
-// 文件视图选择态：控制底部 tabbar 与选择控件互斥
+// 公共选择态：不区分来源（文件 / 照片），由当前激活视图上报。
 const fileViewRef = ref<InstanceType<typeof FileView> | null>(null)
-const fileSelectMode = ref(false)
-const fileSelCount = ref(0)
-function onFileSelection(s: { selectMode: boolean; count: number; total: number }) {
-  fileSelectMode.value = s.selectMode
-  fileSelCount.value = s.count
+const timelineRef = ref<InstanceType<typeof Timeline> | null>(null)
+const selectionState = ref({ active: false, count: 0, total: 0 })
+function onSelection(s: { selectMode: boolean; count: number; total: number }) {
+  selectionState.value = { active: s.selectMode, count: s.count, total: s.total }
 }
+function clearSelectionState() {
+  selectionState.value = { active: false, count: 0, total: 0 }
+}
+
+// 底部选择栏动作 → 派发到当前视图
+function onBarMove() {
+  if (tab.value === 'file') fileViewRef.value?.openMove()
+  else if (tab.value === 'photo') timelineRef.value?.openMove()
+}
+function onBarDelete() {
+  if (tab.value === 'file') fileViewRef.value?.doDelete()
+  else if (tab.value === 'photo') timelineRef.value?.doDelete()
+}
+
+// 全 UI 冻结：照片视图全选批量加载期间置 true，遮罩拦截所有点击。
+const uiFrozen = ref(false)
 
 // 查看器状态
 const viewerOpen = ref(false)
@@ -119,8 +135,8 @@ function syncFromURL() {
   showUpload.value = s.upload
   showTrash.value = s.trash
   if (!s.view) viewerOpen.value = false
-  // 离开文件 tab 时清掉选择态，避免底部选择条残留
-  if (s.tab !== 'file') { fileSelectMode.value = false; fileSelCount.value = 0 }
+  // 选择态不进 URL：从 URL 重建时一律清掉，避免底部选择条残留
+  clearSelectionState()
 }
 
 async function loadStats() {
@@ -133,7 +149,7 @@ onMounted(() => {
 })
 // 状态变化 → 写 URL（查看器/面板开关、tab、分类、目录）
 watch([tab, category, dir, viewerOpen, showUpload, showTrash], pushURL)
-watch(tab, (t) => { if (t !== 'file') { fileSelectMode.value = false; fileSelCount.value = 0 } })
+watch(tab, () => clearSelectionState())
 watch([showUpload, showTrash], () => { if (showUpload.value || showTrash.value) loadStats() })
 </script>
 
@@ -149,11 +165,12 @@ watch([showUpload, showTrash], () => { if (showUpload.value || showTrash.value) 
     </header>
 
     <main class="main">
-      <Timeline v-if="tab === 'photo'" @open="openViewer" :highlight="highlightPath"
-                :category="category" @category-change="category = $event" />
+      <Timeline v-if="tab === 'photo'" ref="timelineRef" @open="openViewer" :highlight="highlightPath"
+                :category="category" @category-change="category = $event"
+                @selection-change="onSelection" @freeze="uiFrozen = $event" />
       <FileView v-else-if="tab === 'file'" ref="fileViewRef" @open="openViewer" :highlight="highlightPath"
                 :dir="dir" @dir-change="dir = $event" @view-photos="onViewPhotos"
-                @selection-change="onFileSelection" />
+                @selection-change="onSelection" />
       <div v-else class="placeholder">
         <div class="placeholder-icon">🧭</div>
         <h2>发现</h2>
@@ -161,7 +178,7 @@ watch([showUpload, showTrash], () => { if (showUpload.value || showTrash.value) 
       </div>
     </main>
 
-    <nav class="tabbar" v-if="!(tab === 'file' && fileSelectMode)">
+    <nav class="tabbar" v-if="!selectionState.active">
       <button :class="{ active: tab === 'photo' }" @click="tab = 'photo'">
         <span class="ico">▦</span><span>照片</span>
       </button>
@@ -172,15 +189,11 @@ watch([showUpload, showTrash], () => { if (showUpload.value || showTrash.value) 
         <span class="ico">🧭</span><span>发现</span>
       </button>
     </nav>
-    <!-- 文件选择态：替换底部 tabbar 的文件选择控件 -->
-    <nav class="tabbar sel-actions" v-else>
-      <button :disabled="fileSelCount === 0" @click="fileViewRef?.openMove()">
-        <span class="ico">📦</span><span>移动到…</span>
-      </button>
-      <button class="danger" :disabled="fileSelCount === 0" @click="fileViewRef?.doDelete()">
-        <span class="ico">🗑</span><span>删除</span>
-      </button>
-    </nav>
+    <!-- 公共选择态：替换底部 tabbar -->
+    <SelectionBar v-else :count="selectionState.count" @move="onBarMove" @del="onBarDelete" />
+
+    <!-- 全 UI 冻结遮罩：照片全选批量加载期间拦截所有点击（含顶栏） -->
+    <div v-if="uiFrozen" class="freeze-mask" aria-hidden="true"></div>
 
     <!-- 全局 toast -->
     <div class="toast-host">

@@ -236,3 +236,51 @@ export function filterMoveTargets(dirs: string[], selectedDirs: string[]): strin
     return true
   })
 }
+
+// === 公共选择层：no-op 移动 / 批量全选纯函数 ===
+
+/** 取路径的父目录：'a/b/c.jpg' → 'a/b'，'c.jpg' → ''（根）。 */
+export function parentDir(path: string): string {
+  const i = path.lastIndexOf('/')
+  return i < 0 ? '' : path.slice(0, i)
+}
+
+/** 判断一项移动是否为 no-op：文件所在目录 == 目标目录。 */
+export function isNoOpMove(path: string, target: string): boolean {
+  return parentDir(path) === target
+}
+
+/**
+ * 按 no-op 切分选中路径：同源的进 noOp（不计入移动请求），其余进 toMove。
+ * 防止 rename/overwrite 策略下同源项被误处理（生成副本 / 先把源扔进回收站）。
+ */
+export function partitionNoOp(paths: string[], target: string): { toMove: string[]; noOp: string[] } {
+  const toMove: string[] = []
+  const noOp: string[] = []
+  for (const p of paths) {
+    if (isNoOpMove(p, target)) noOp.push(p)
+    else toMove.push(p)
+  }
+  return { toMove, noOp }
+}
+
+/**
+ * 按页大小切出 [offset, limit] 序列，用于全选时的批量加载。
+ * 例：total=750, pageSize=300 → [{0,300},{300,300},{600,150}]。
+ */
+export function pageBatches(total: number, pageSize: number): { offset: number; limit: number }[] {
+  const out: { offset: number; limit: number }[] = []
+  for (let offset = 0; offset < total; offset += pageSize) {
+    out.push({ offset, limit: Math.min(pageSize, total - offset) })
+  }
+  return out
+}
+
+/**
+ * 线性外推剩余时间的毫秒数：已用时间按完成量摊平，推算剩余量所需时间。
+ * done<=0 或已完成时返回 0（调用方显示为「计算中」/「即将完成」）。
+ */
+export function estimateEtaMs(elapsedMs: number, done: number, total: number): number {
+  if (done <= 0 || total <= done || elapsedMs <= 0) return 0
+  return Math.round((elapsedMs / done) * (total - done))
+}

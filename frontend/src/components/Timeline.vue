@@ -5,11 +5,17 @@ import {
   groupByDate, loadScrollTop, shouldQueueReload, canLoadMore, overscrollReveal, isAtBottom,
   buildCategoryOptions, type CategoryOption,
 } from '../logic'
+import { useSelection } from '../composables/useSelection'
+import { useBulkSelect } from '../composables/useBulkSelect'
+import { deleteSelected } from '../composables/useAssetActions'
+import MoveDialog from './MoveDialog.vue'
 
 const props = defineProps<{ highlight: string; category: string }>()
 const emit = defineEmits<{
   open: [list: Asset[], index: number, origin: 'photo']
   'category-change': [c: string]
+  'selection-change': [s: { selectMode: boolean; count: number; total: number }]
+  freeze: [v: boolean]
 }>()
 
 const categories = ref<CategoryOption[]>([{ value: '全部', label: '全部' }])
@@ -23,6 +29,29 @@ const scroller = ref<HTMLElement | null>(null)
 
 // 分组（数据数组始终完整；DOM 卸载交给浏览器 loading=lazy + 轻量节点，见下方说明）
 const groups = computed(() => groupByDate(items.value).map((g, i) => ({ ...g, key: `${i}-${g.date}` })))
+
+// === 选择模式：与文件视图共用 useSelection ===
+const allPaths = computed(() => items.value.map(a => a.path))
+const {
+  selectMode, selected, allSelected,
+  toggle, setSelection, removePaths: selRemovePaths,
+  enterSelectMode, exitSelectMode, clearSelection,
+  onTouchStart, onTouchEnd, onTouchMove, consumePress, onContextMenu,
+} = useSelection({
+  getAllPaths: () => allPaths.value,
+  getTotal: () => total.value,
+  onChange: (s) => emit('selection-change', s),
+})
+
+// 全选走批量加载状态机（与文件视图的即时全选不同）
+const bulk = useBulkSelect()
+// 全 UI 冻结跟随批量模态：模态在则冻结，关掉则解冻。
+watch(() => bulk.state.value.active, (v) => emit('freeze', v))
+
+// 移动对话框：照片视图 targets 全量不过滤（Q7）
+const showMove = ref(false)
+const moveTargets = ref<string[]>([])
+const defaultMoveTarget = ref('')
 
 // 触底拖拽「已到底」分割条
 const endReveal = ref(0)          // 当前露出的高度（px）
@@ -80,8 +109,56 @@ function loadMore() {
 }
 
 function openAt(a: Asset) {
+  if (consumePress()) return // 长按补发的 click 吞掉
+  if (selectMode.value) { toggle(a.path); return }
   emit('open', items.value, items.value.findIndex(x => x.id === a.id), 'photo')
 }
+
+/** 顶部「全选」按钮：委托批量加载状态机。 */
+async function onToggleAll() {
+  if (allSelected.value) { clearSelection(); return }
+  const { result, items: loaded } = await bulk.start(total.value, (offset, limit) =>
+    api.timeline(props.category, limit, offset))
+  if (result === 'done') setSelection(loaded.map(a => a.path))
+  // 中止/失败：不动选中集，已选保留；已加载页留在 bulk 缓存供续传。
+}
+
+/** 中止全选：立刻停、解冻，选中态保持当前。 */
+function onBulkAbort() { bulk.abort() }
+
+/** 全选失败后重试本批。 */
+async function onBulkRetry() {
+  const { result, items: loaded } = await bulk.retry((offset, limit) =>
+    api.timeline(props.category, limit, offset))
+  if (result === 'done') setSelection(loaded.map(a => a.path))
+}
+
+async function openMove() {
+  if (!selected.value.size) return
+  const r = await api.dirs()
+  // Q7/Q13：照片视图不过滤，全量目录；默认目标取当前分类（非「全部」时），否则根。
+  moveTargets.value = r.dirs ?? []
+  defaultMoveTarget.value = props.category === '全部' ? '' : props.category
+  showMove.value = true
+}
+
+function onMoveDone(movedPaths: string[]) {
+  if (!movedPaths.length) return
+  selRemovePaths(movedPaths)
+  bulk.removePaths(movedPaths)
+  items.value = items.value.filter(a => !movedPaths.includes(a.path))
+}
+
+async function doDelete() {
+  if (!selected.value.size) return
+  const paths = [...selected.value]
+  if (!(await deleteSelected(paths))) return
+  selRemovePaths(paths)
+  bulk.removePaths(paths)
+  items.value = items.value.filter(a => !paths.includes(a.path))
+}
+
+defineExpose({ openMove, doDelete })
 
 // 高亮定位：查看器返回后滚动到当前图片
 watch(() => props.highlight, async (p) => {
@@ -155,31 +232,46 @@ onUnmounted(() => {
     window.removeEventListener('mouseup', onMouseUp)
   }
 })
-watch(() => props.category, () => { load(); loadCategories() })
+watch(() => props.category, () => {
+  exitSelectMode()   // 切换分类退出选择态
+  bulk.reset()      // 清空全选续传缓存，避免跨分类污染
+  load()
+  loadCategories()
+})
 </script>
 
 <template>
   <div class="timeline" ref="scroller">
     <div class="tl-toolbar">
-      <select :value="category" class="cat-select" @change="emit('category-change', ($event.target as HTMLSelectElement).value)">
-        <option v-for="c in categories" :key="c.value" :value="c.value">{{ c.label }}</option>
-      </select>
-      <span class="tl-count">{{ items.length }} / {{ total }} 张</span>
+      <template v-if="!selectMode">
+        <select :value="category" class="cat-select" @change="emit('category-change', ($event.target as HTMLSelectElement).value)">
+          <option v-for="c in categories" :key="c.value" :value="c.value">{{ c.label }}</option>
+        </select>
+        <span class="tl-count">{{ items.length }} / {{ total }} 张</span>
+        <button class="fv-select-btn" @click="enterSelectMode()">选择</button>
+      </template>
+      <div v-else class="fv-selinfo">
+        <span class="fv-selcount">已选 {{ selected.size }} / 共 {{ total }} 张</span>
+        <button @click="onToggleAll">{{ allSelected ? '取消全选' : '全选' }}</button>
+        <button @click="exitSelectMode">取消</button>
+      </div>
     </div>
 
     <div v-for="g in groups" :key="g.key" class="date-group">
       <div class="date-header">{{ g.date }} <span>{{ g.list.length }}</span></div>
-      <div class="grid">
+      <div class="grid" @contextmenu="onContextMenu">
         <div v-for="a in g.list" :key="a.id"
              class="cell" :data-path="a.path"
-             :class="{ 'just-viewed': props.highlight === a.path }"
-             @click="openAt(a)">
+             :class="{ 'just-viewed': props.highlight === a.path, selected: selectMode && selected.has(a.path) }"
+             @click="openAt(a)"
+             @touchstart="onTouchStart(a.path)" @touchend="onTouchEnd" @touchmove="onTouchMove">
           <img v-if="a.media_type !== 'video'" :src="a.thumb_url" :alt="a.path" loading="lazy" />
           <div v-else class="video-thumb">
             <img :src="a.thumb_url" :alt="a.path" loading="lazy" />
             <span class="play">▶</span>
           </div>
           <span v-if="a.media_type === 'cr2'" class="badge">RAW</span>
+          <input v-if="selectMode" type="checkbox" class="cell-check" :checked="selected.has(a.path)" @click.stop="toggle(a.path)" />
         </div>
       </div>
     </div>
@@ -190,5 +282,37 @@ watch(() => props.category, () => { load(); loadCategories() })
       <span v-if="endReveal > 6">— 已到底 · 共 {{ total }} 张 —</span>
     </div>
     <div v-if="items.length === 0 && !loading" class="empty">这个分类下还没有照片</div>
+
+    <!-- 公共移动对话框 -->
+    <MoveDialog
+      v-model:show="showMove"
+      :paths="[...selected]"
+      :targets="moveTargets"
+      :default-target="defaultMoveTarget"
+      @done="onMoveDone"
+    />
+
+    <!-- 全选批量加载模态：冻结全部 UI，仅中止/重试/完成可解冻 -->
+    <div v-if="bulk.state.value.active && bulk.state.value.phase !== 'done'" class="modal-mask bulk-mask">
+      <div class="modal bulk-modal">
+        <h2>正在全选全部照片</h2>
+        <template v-if="bulk.state.value.phase === 'error'">
+          <p class="bulk-error">加载失败：{{ bulk.state.value.errorMsg }}</p>
+          <p class="hint">已加载 {{ bulk.state.value.loaded }} / {{ bulk.state.value.total }} 张，可从失败处继续。</p>
+          <div class="bulk-actions">
+            <button class="primary" @click="onBulkRetry">重试本批</button>
+            <button @click="onBulkAbort">中止</button>
+          </div>
+        </template>
+        <template v-else>
+          <p class="bulk-progress">已加载 {{ bulk.state.value.loaded }} / {{ bulk.state.value.total }} 张</p>
+          <div class="bulk-bar"><div class="bulk-bar-fill" :style="{ width: (bulk.state.value.total ? bulk.state.value.loaded / bulk.state.value.total * 100 : 0) + '%' }"></div></div>
+          <p class="hint">{{ bulk.state.value.etaMs > 0 ? `预计还需约 ${Math.ceil(bulk.state.value.etaMs / 1000)} 秒` : '正在计算预计时间…' }}</p>
+          <div class="bulk-actions">
+            <button class="danger" @click="onBulkAbort">中止</button>
+          </div>
+        </template>
+      </div>
+    </div>
   </div>
 </template>

@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"io"
 	"os"
+	"path"
 	"path/filepath"
 	"sort"
 	"strconv"
@@ -399,6 +400,18 @@ func (s *Server) moveExecute(c *gin.Context) {
 		if pathIsDir(relFS) && isSelfOrDescendant(targetRel, rel) {
 			skipped++
 			continue
+		}
+		// no-op 保护：文件已在目标目录内时直接跳过。
+		// 否则 rename 策略会生成 xxx_1 副本，overwrite 策略会先把源文件移进回收站再 rename 失败。
+		if !pathIsDir(relFS) {
+			parent := path.Dir(rel)
+			if parent == "." {
+				parent = ""
+			}
+			if parent == targetRel {
+				skipped++
+				continue
+			}
 		}
 		src := absOf(relFS)
 		if _, err := os.Stat(src); err != nil {
