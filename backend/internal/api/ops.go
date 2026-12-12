@@ -675,6 +675,144 @@ func (s *Server) purgeTrash(c *gin.Context) {
 	c.JSON(200, gin.H{"purged": count})
 }
 
+// ---- 整理：重命名 ----
+
+// validateRenameName 校验并规范化重命名目标名（basename）。
+// 规则取 ext4 ∩ NTFS 的严格交集：首尾空格/点自动 trim（Q15），禁用 NTFS 非法字符
+// 与控制字符，禁用保留名（含带扩展名变体），长度 ≤ 255 字节。
+// 返回 (规范化名称, 错误说明)；错误说明为空表示通过。
+func validateRenameName(raw string) (string, string) {
+	name := strings.Trim(raw, " .")
+	if name == "" {
+		return "", "名称不能为空"
+	}
+	if len([]byte(name)) > 255 {
+		return "", "名称过长（最多 255 字节）"
+	}
+	for _, r := range name {
+		if r < 32 || strings.ContainsRune(`<>:"/\|?*`, r) {
+			return "", "名称含有非法字符：< > : \" / \\ | ? *"
+		}
+	}
+	// 保留名（去掉扩展名后判断，CON.txt / com1.jpg 也命中）
+	stem := strings.TrimSuffix(name, filepath.Ext(name))
+	u := strings.ToUpper(stem)
+	reserved := u == "CON" || u == "PRN" || u == "AUX" || u == "NUL" ||
+		(len(u) == 4 && ((strings.HasPrefix(u, "COM") && u[3] >= '1' && u[3] <= '9') ||
+			(strings.HasPrefix(u, "LPT") && u[3] >= '1' && u[3] <= '9')))
+	if reserved {
+		return "", "名称是系统保留名，请换一个"
+	}
+	return name, ""
+}
+
+// renameAsset 重命名单个文件或目录（仅同目录内改 basename，不夹带移动）。
+// 流程：校验 → 抑制 inotify → os.Rename → 事务更新 DB path（目录展开子树）→ 失败回滚磁盘。
+func (s *Server) renameAsset(c *gin.Context) {
+	var req struct {
+		Path string `json:"path" binding:"required"` // 源相对路径（/ 分隔）
+		Name string `json:"name" binding:"required"` // 目标 basename
+	}
+	if err := c.ShouldBindJSON(&req); err != nil {
+		c.JSON(400, gin.H{"error": err.Error()})
+		return
+	}
+	oldFS, ok := safeRel(req.Path)
+	if !ok {
+		c.JSON(400, gin.H{"error": "非法路径"})
+		return
+	}
+	oldRel := filepath.ToSlash(oldFS)
+
+	newName, errMsg := validateRenameName(req.Name)
+	if errMsg != "" {
+		c.JSON(400, gin.H{"error": errMsg})
+		return
+	}
+
+	src := absOf(oldFS)
+	fi, err := os.Stat(src)
+	if err != nil {
+		c.JSON(404, gin.H{"error": "源文件或目录不存在"})
+		return
+	}
+
+	// 重名 / 大小写冲突：同目录排除自身后，大小写不敏感比较（挂载盘 NTFS 大小写不敏感）。
+	parentAbs := filepath.Dir(src)
+	if entries, e := os.ReadDir(parentAbs); e == nil {
+		selfBase := filepath.Base(oldFS)
+		for _, entry := range entries {
+			if entry.Name() == selfBase {
+				continue
+			}
+			if strings.EqualFold(entry.Name(), newName) {
+				c.JSON(409, gin.H{"error": "目标名称已存在（或大小写冲突）：" + newName})
+				return
+			}
+		}
+	}
+
+	newFS := filepath.Join(filepath.Dir(oldFS), newName)
+	newRel := filepath.ToSlash(newFS)
+	if oldRel == newRel {
+		c.JSON(200, gin.H{"path": newRel, "name": newName, "unchanged": true})
+		return
+	}
+	dst := absOf(newFS)
+	isDir := fi.IsDir()
+
+	// 抑制窗口：磁盘改名与 DB 更新期间的 RENAME 事件必须忽略，
+	// 否则 scanner 会把手动 path UPDATE 覆盖成「删旧 + 建新」。
+	if s.Scanner != nil {
+		mutes := []string{oldRel, newRel}
+		if isDir {
+			mutes = append(mutes, listFilesUnder(oldRel)...)
+			mutes = append(mutes, listFilesUnder(newRel)...)
+		}
+		s.Scanner.MutePaths(mutes, 2*time.Second)
+	}
+
+	// 1) 磁盘改名
+	if err := os.Rename(src, dst); err != nil {
+		c.JSON(500, gin.H{"error": err.Error()})
+		return
+	}
+
+	// 2) 事务更新 DB path；目录展开子树逐条 UPDATE（方案 A）。
+	tx, err := db.DB.Begin()
+	if err != nil {
+		os.Rename(dst, src) // 回滚磁盘
+		c.JSON(500, gin.H{"error": err.Error()})
+		return
+	}
+	rollback := func(e error) {
+		tx.Rollback()
+		os.Rename(dst, src) // DB 失败 → 磁盘反向回滚
+		c.JSON(500, gin.H{"error": e.Error()})
+	}
+	if isDir {
+		for _, f := range listFilesUnder(newRel) {
+			oldPath := oldRel + strings.TrimPrefix(f, newRel)
+			if _, e := tx.Exec(`UPDATE assets SET path=? WHERE path=?`, f, oldPath); e != nil {
+				rollback(e)
+				return
+			}
+		}
+	} else {
+		if _, e := tx.Exec(`UPDATE assets SET path=? WHERE path=?`, newRel, oldRel); e != nil {
+			rollback(e)
+			return
+		}
+	}
+	if e := tx.Commit(); e != nil {
+		os.Rename(dst, src)
+		c.JSON(500, gin.H{"error": e.Error()})
+		return
+	}
+
+	c.JSON(200, gin.H{"path": newRel, "name": newName, "unchanged": false})
+}
+
 // 确保 sha256 包被使用（秒传校验的占位，未来扩展用）
 var _ = sha256.Size
 var _ = hex.EncodeToString

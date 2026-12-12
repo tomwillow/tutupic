@@ -15,6 +15,7 @@ import (
 	"path/filepath"
 	"strconv"
 	"strings"
+	"sync"
 	"time"
 	"unsafe"
 
@@ -29,10 +30,43 @@ import (
 // Scanner 负责索引：全量扫描 + inotify 增量。
 type Scanner struct {
 	stopCh chan struct{}
+
+	// muted 是重命名操作的 inotify 抑制表：key 为相对路径（/ 分隔），
+	// value 为抑制到期时间。重命名先改磁盘、再在事务里手动 UPDATE DB path，
+	// 期间 inotify 会发出 MOVED_FROM/MOVED_TO，若不加抑制会把手动更新覆盖成
+	// 「删旧 + 建新」，导致 taken_at/sha256 等元数据丢失、缩略图缓存错位。
+	mu    sync.Mutex
+	muted map[string]time.Time
 }
 
 func New() *Scanner {
-	return &Scanner{stopCh: make(chan struct{})}
+	return &Scanner{stopCh: make(chan struct{}), muted: map[string]time.Time{}}
+}
+
+// MutePaths 在 d 时长内抑制这些相对路径（/ 分隔）的 inotify 事件。
+// 应在触发文件系统变更前调用，确保事件到达时抑制已生效。
+func (s *Scanner) MutePaths(rels []string, d time.Duration) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	until := time.Now().Add(d)
+	for _, r := range rels {
+		s.muted[filepath.ToSlash(r)] = until
+	}
+}
+
+// isMuted 判断相对路径当前是否处于抑制期；到期条目顺手清理。
+func (s *Scanner) isMuted(rel string) bool {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	until, ok := s.muted[filepath.ToSlash(rel)]
+	if !ok {
+		return false
+	}
+	if time.Now().After(until) {
+		delete(s.muted, rel)
+		return false
+	}
+	return true
 }
 
 // ScanFull 全量扫描照片根目录，只索引不搬文件。
@@ -372,9 +406,15 @@ func (s *Scanner) Watch(onChange func(rel string, removed bool)) error {
 				if err != nil {
 					continue
 				}
+				relSlash := filepath.ToSlash(rel)
+				// 重命名抑制窗口：这段时间内跳过手动维护 DB 的路径，
+				// 避免 inotify 的 MOVED_FROM/MOVED_TO 覆盖事务里的 path UPDATE。
+				if s.isMuted(relSlash) {
+					continue
+				}
 				removed := ev.Mask&(unix.IN_DELETE|unix.IN_MOVED_FROM) != 0
 				if onChange != nil {
-					onChange(filepath.ToSlash(rel), removed)
+					onChange(relSlash, removed)
 				}
 			}
 		}

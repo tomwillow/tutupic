@@ -9,6 +9,7 @@ import { useSelection } from '../composables/useSelection'
 import { useBulkSelect } from '../composables/useBulkSelect'
 import { deleteSelected, prepareMoveContext } from '../composables/useAssetActions'
 import MoveDialog from './MoveDialog.vue'
+import RenameDialog from './RenameDialog.vue'
 
 const props = defineProps<{ highlight: string; category: string }>()
 const emit = defineEmits<{
@@ -53,6 +54,11 @@ const showMove = ref(false)
 const moveInitial = ref('')
 const moveFallbacks = ref<string[]>([])
 const moveBlocked = ref<(p: string) => boolean>(() => false)
+
+// 重命名对话框：照片视图选中项都是文件，isDir 恒为 false。
+const showRename = ref(false)
+const renamePath = ref('')
+const renameName = ref('')
 
 // 触底拖拽「已到底」分割条
 const endReveal = ref(0)          // 当前露出的高度（px）
@@ -167,7 +173,24 @@ async function doDelete() {
   removePaths(paths)
 }
 
-defineExpose({ openMove, doDelete, removePaths })
+/** 打开重命名对话框：照片视图选中项都是文件，名称取 basename。 */
+function openRename() {
+  if (selected.value.size !== 1) return
+  const p = [...selected.value][0]
+  renamePath.value = p
+  renameName.value = p.split('/').pop() || p
+  showRename.value = true
+}
+
+/** 重命名完成：照片按 taken_at 排序（不依赖 name），就地换 path，保留位置/滚动/选中。 */
+function onRenameDone(r: { oldPath: string; newPath: string; isDir: boolean }) {
+  selRemovePaths([r.oldPath])
+  bulk.removePaths([r.oldPath])
+  items.value = items.value.map(a => a.path === r.oldPath ? { ...a, path: r.newPath } : a)
+  setSelection([r.newPath])
+}
+
+defineExpose({ openMove, doDelete, openRename, removePaths })
 
 // 高亮定位：查看器返回后滚动到当前图片
 watch(() => props.highlight, async (p) => {
@@ -300,6 +323,15 @@ watch(() => props.category, () => {
       :fallbacks="moveFallbacks"
       :blocked="moveBlocked"
       @done="onMoveDone"
+    />
+
+    <!-- 公共重命名对话框 -->
+    <RenameDialog
+      v-model:show="showRename"
+      :path="renamePath"
+      :name="renameName"
+      :is-dir="false"
+      @done="onRenameDone"
     />
 
     <!-- 全选批量加载模态：冻结全部 UI，仅中止/重试/完成可解冻 -->

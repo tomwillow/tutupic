@@ -1,12 +1,14 @@
 <script setup lang="ts">
-import { ref, watch, onMounted } from 'vue'
+import { ref, watch, onMounted, computed } from 'vue'
 import { type Asset } from '../api'
 import { normalizeSelection } from '../logic'
 import { useSelection } from '../composables/useSelection'
 import { useDirList } from '../composables/useDirList'
 import { deleteSelected, prepareMoveContext } from '../composables/useAssetActions'
 import MoveDialog from './MoveDialog.vue'
+import RenameDialog from './RenameDialog.vue'
 import DirBrowser from './DirBrowser.vue'
+import NewFolderDialog from './NewFolderDialog.vue'
 
 const props = defineProps<{ highlight: string; dir?: string }>()
 const emit = defineEmits<{
@@ -28,10 +30,22 @@ const moveFallbacks = ref<string[]>([])
 const moveBlocked = ref<(p: string) => boolean>(() => false)
 const showMove = ref(false)
 
+// 重命名对话框状态：单个选中项的路径 / 名称 / 类型，从当前数据源里取。
+const showRename = ref(false)
+const renamePath = ref('')
+const renameName = ref('')
+const renameIsDir = ref(false)
+const renameHighlight = ref('')
+
+// 新建文件夹：在当前浏览目录下创建，成功后刷新并高亮定位。
+const showNewFolder = ref(false)
+const newFolderHighlight = ref('')
+const activeHighlight = computed(() => renameHighlight.value || newFolderHighlight.value || props.highlight)
+
 // 公共选择层：三类行（媒体 / 非媒体 / 文件夹）一视同仁，长按或「选择」进入。
 const {
   selectMode, selected, allSelected,
-  toggle, removePaths, toggleAll,
+  toggle, removePaths, toggleAll, setSelection,
   enterSelectMode, exitSelectMode, clearSelection,
   onTouchStart, onTouchEnd, onTouchMove, onContextMenu,
 } = useSelection({
@@ -80,6 +94,39 @@ function syncRemoved(paths: string[]) {
   removeItems(paths)     // 数据源 → DirBrowser 立即少一行
 }
 
+/** 打开新建文件夹对话框：在当前浏览目录下创建（选择态下不显示入口，这里再防一手）。 */
+function openNewFolder() {
+  if (selectMode.value) return
+  showNewFolder.value = true
+}
+
+/** 新建完成：刷新当前目录（新目录按 name 重排会跳位），并高亮定位到新路径。 */
+async function onNewFolderDone(p: string) {
+  await load(path.value)
+  newFolderHighlight.value = p
+  setTimeout(() => { newFolderHighlight.value = '' }, 3000)
+}
+
+/** 打开重命名对话框：仅在单选时由底部栏触发，名称/类型从数据源取。 */
+function openRename() {
+  if (selected.value.size !== 1) return
+  const p = [...selected.value][0]
+  const dir = dirs.value.find(d => d.path === p)
+  const file = files.value.find(f => f.path === p)
+  renamePath.value = p
+  renameName.value = dir?.name || file?.name || p.split('/').pop() || p
+  renameIsDir.value = !!dir
+  showRename.value = true
+}
+
+/** 重命名完成：重新加载当前目录（按 name 重排会跳位），定位到新路径并保留选中态。 */
+async function onRenameDone(r: { oldPath: string; newPath: string; isDir: boolean }) {
+  await load(path.value)
+  setSelection([r.newPath])
+  renameHighlight.value = r.newPath
+  setTimeout(() => { renameHighlight.value = '' }, 3000)
+}
+
 /** 移动完成：与删除同一条同步路径。 */
 function onMoveDone(movedPaths: string[]) { syncRemoved(movedPaths) }
 
@@ -91,7 +138,7 @@ async function doDelete() {
   syncRemoved(paths)
 }
 
-defineExpose({ openMove, doDelete, syncRemoved })
+defineExpose({ openMove, doDelete, openRename, syncRemoved })
 
 // 外部（URL/popstate）改变目录时同步：与本视图当前目录不同才加载，避免回环重载。
 watch(() => props.dir, (d) => {
@@ -108,7 +155,7 @@ onMounted(() => load(props.dir || ''))
       :path="path"
       :dirs="dirs"
       :files="files"
-      :highlight="highlight"
+      :highlight="activeHighlight"
       :select-mode="selectMode"
       :selected="selected"
       action-label="看图"
@@ -122,7 +169,10 @@ onMounted(() => load(props.dir || ''))
       @contextmenu="onContextMenu"
     >
       <template #toolbar>
-        <button v-if="!selectMode" class="fv-select-btn" @click="enterSelectMode()">选择</button>
+        <template v-if="!selectMode">
+          <button class="fv-select-btn" @click="openNewFolder">＋ 新建文件夹</button>
+          <button class="fv-select-btn" @click="enterSelectMode()">选择</button>
+        </template>
         <div v-else class="fv-selinfo">
           <span class="fv-selcount">已选 {{ selected.size }} / 共 {{ total }} 项</span>
           <button @click="toggleAll">{{ allSelected ? '取消全选' : '全选' }}</button>
@@ -139,6 +189,22 @@ onMounted(() => load(props.dir || ''))
       :fallbacks="moveFallbacks"
       :blocked="moveBlocked"
       @done="onMoveDone"
+    />
+
+    <!-- 公共重命名对话框 -->
+    <RenameDialog
+      v-model:show="showRename"
+      :path="renamePath"
+      :name="renameName"
+      :is-dir="renameIsDir"
+      @done="onRenameDone"
+    />
+
+    <!-- 新建文件夹对话框：仅文件视图，不进 DirBrowser 以免污染移动对话框 -->
+    <NewFolderDialog
+      v-model:show="showNewFolder"
+      :parent="path"
+      @done="onNewFolderDone"
     />
   </div>
 </template>

@@ -40,6 +40,10 @@ function onBarDelete() {
   if (tab.value === 'file') fileViewRef.value?.doDelete()
   else if (tab.value === 'photo') timelineRef.value?.doDelete()
 }
+function onBarRename() {
+  if (tab.value === 'file') fileViewRef.value?.openRename()
+  else if (tab.value === 'photo') timelineRef.value?.openRename()
+}
 
 // 全 UI 冻结：照片视图全选批量加载期间置 true，遮罩拦截所有点击。
 const uiFrozen = ref(false)
@@ -199,7 +203,7 @@ watch([showUpload, showTrash], () => { if (showUpload.value || showTrash.value) 
       </button>
     </nav>
     <!-- 公共选择态：替换底部 tabbar -->
-    <SelectionBar v-else :count="selectionState.count" @move="onBarMove" @del="onBarDelete" />
+    <SelectionBar v-else :count="selectionState.count" @move="onBarMove" @rename="onBarRename" @del="onBarDelete" />
 
     <!-- 全 UI 冻结遮罩：照片全选批量加载期间拦截所有点击（含顶栏） -->
     <div v-if="uiFrozen" class="freeze-mask" aria-hidden="true"></div>

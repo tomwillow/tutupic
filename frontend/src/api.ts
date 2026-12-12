@@ -59,6 +59,8 @@ export const api = {
     req<{ conflicts: any[]; ok_count: number }>('/api/move/scan', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ paths, target }) }),
   moveExecute: (paths: string[], target: string, conflict: string) =>
     req<{ moved: number; skipped: number; backed_up: number }>('/api/move/execute', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ paths, target, conflict }) }),
+  renameExecute: (path: string, name: string) =>
+    req<{ path: string; name: string; unchanged: boolean }>('/api/rename', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ path, name }) }),
   affectCount: (paths: string[]) =>
     req<{ count: number; media: number; dirs: number; dir_names: string[] }>('/api/affect-count', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ paths }) }),
   deleteAssets: (paths: string[]) =>
