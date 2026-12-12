@@ -2,7 +2,8 @@
 // 公共移动对话框：文件视图 / 照片视图共用。
 // 目标选择改为公共 DirBrowser（逐层加载、面包屑，与文件视图同款风格）。
 // paths 由视图算好传入；initial/fallbacks/blocked 由 prepareMoveContext 算好传入。
-// 交互：底部只有「确认」「取消」；确认时自动预扫，能直接搬就搬完关窗，有重名才弹策略菜单。
+// 交互：浏览目录/点面包屑即设当前目录为目标；底部「确认」「取消」，确认时自动预扫。
+// 无重名直接搬并关窗；有重名弹策略菜单；非法移动（移进自身/后代）由后端报 400，toast 后保持对话框打开。
 import { ref, watch } from 'vue'
 import { api } from '../api'
 import { toast } from '../toast'
@@ -16,7 +17,6 @@ const props = defineProps<{
   paths: string[]
   initial: string
   fallbacks: string[]
-  blocked: (p: string) => boolean
 }>()
 const emit = defineEmits<{
   'update:show': [v: boolean]
@@ -46,28 +46,41 @@ watch(() => props.show, (v) => {
   loadDir(props.initial, props.fallbacks)
 })
 
-/** 点击目录行：在对话框自己的数据源上加载（fallbacks 只用于首次定位） */
-function onBrowseNavigate(p: string) { loadDir(p) }
+/** 点目录行进下一级 / 点面包屑跳转：加载该目录，并把它设为移动目标（Q1=C：进哪设哪） */
+function onBrowseNavigate(p: string) {
+  loadDir(p)
+  moveTarget.value = p
+}
 
 watch(moveTarget, (t) => {
   conflicts.value = [] // 换目标清掉旧冲突，确认时重新预扫
   noOpCount.value = partitionNoOp(props.paths, t).noOp.length
 })
 
-/** 真正执行移动（含全 no-op）：成功后立即关闭对话框。 */
+/** 真正执行移动（含全 no-op）：成功关窗；后端报错则 toast 并保持对话框打开供重选。 */
 async function execute(conflict: string) {
   const { toMove } = partitionNoOp(props.paths, moveTarget.value)
-  setLastMoveTarget(moveTarget.value) // 只要确认过就记住，供下次默认定位
   if (!toMove.length) {
     toast(`已跳过 ${noOpCount.value} 项（本就在目标目录）`)
+    setLastMoveTarget(moveTarget.value)
     close()
     emit('done', [])
     return
   }
-  const r = await api.moveExecute(toMove, moveTarget.value, conflict)
+  let r
+  try {
+    r = await api.moveExecute(toMove, moveTarget.value, conflict)
+  } catch (e: any) {
+    // 后端 400（如把目录移进自身/后代）：解析 {error} 文案 toast，保持对话框打开让用户改目标
+    let msg = String(e?.message ?? e)
+    try { const j = JSON.parse(msg); msg = j.error ?? msg } catch { /* 非 JSON 原样显示 */ }
+    toast(`移动失败：${msg}`)
+    return // 不关窗、不记忆、不移除视图项
+  }
   if (r.backed_up > 0) toast(`已覆盖，原目录已备份到回收站（${r.backed_up} 个文件）`)
   const skipNote = noOpCount.value ? `，跳过同源 ${noOpCount.value} 项` : ''
   toast(`已移动 ${r.moved} 个，跳过 ${r.skipped} 个${skipNote}`)
+  setLastMoveTarget(moveTarget.value) // 成功后才记住，供下次默认定位
   close()
   emit('done', toMove)
 }
@@ -103,14 +116,13 @@ async function resolve(strategy: string) {
   <div v-if="show" class="modal-mask" @click.self="close">
     <div class="modal modal-pick">
       <h2>移动到目录</h2>
-      <p class="hint pick-hint">浏览选择目标目录：点文件夹进入，点「选择」定为目标。</p>
+      <p class="hint pick-hint">浏览目标目录：进入哪层就把哪层设为目标，面包屑可直接跳转。</p>
       <DirBrowser
         :path="browsePath"
         :dirs="browseDirs"
         :files="browseFiles"
         action-label="选择"
         :target="moveTarget"
-        :is-blocked="blocked"
         @navigate="onBrowseNavigate"
         @action="moveTarget = $event"
       />

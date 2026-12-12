@@ -28,19 +28,16 @@ export async function deleteSelected(paths: string[]): Promise<boolean> {
 }
 
 /**
- * 构造移动对话框的导航上下文（Q6/Q8/Q9）。
- * - blocked：被移动项自身及其后代目录不可选为目标（按钮禁用但仍显示，Q10）。
- *   文件路径不会等于任何目录目标，故无需 isDir 回调、一视同仁即可。
- * - initial 优先级：上次成功目标 > 当前目录 > 根；若被 blocked 则降级。
- * - fallbacks：initial 目录失效（后端 404）时 DirBrowser 依次降级的候选。
+ * 构造移动对话框的导航上下文。
+ * - initial 优先级：上次成功目标 > 当前目录 > 根。
+ * - fallbacks：initial 目录失效（后端 404）时依次降级的候选。
+ * 不再做 blocked 判定：任何目录都可设为目标，把目录移进自身/后代由后端校验并报错（Q1=C）。
  */
-export function prepareMoveContext(selectedPaths: string[], currentDir: string) {
-  const blocked = (p: string) => selectedPaths.some(b => p === b || p.startsWith(b + '/'))
-  let initial = getLastMoveTarget() || currentDir || ''
-  if (blocked(initial)) initial = currentDir && !blocked(currentDir) ? currentDir : ''
+export function prepareMoveContext(currentDir: string) {
+  const initial = getLastMoveTarget() || currentDir || ''
   const fallbacks: string[] = []
   for (const c of [currentDir, '']) {
-    if (c !== initial && !fallbacks.includes(c) && !blocked(c)) fallbacks.push(c)
+    if (c !== initial && !fallbacks.includes(c)) fallbacks.push(c)
   }
-  return { initial, fallbacks, blocked }
+  return { initial, fallbacks }
 }

@@ -384,6 +384,23 @@ func (s *Server) moveExecute(c *gin.Context) {
 	}
 	targetRel := strings.Trim(req.Target, "/")
 	targetDir := filepath.Join(config.C.PhotosRoot, filepath.FromSlash(targetRel))
+	// 前置校验：禁止把目录移进自身/后代。必须放在 MkdirAll 之前——
+	// 否则目标若是不存在的后代目录，会先在源目录里建出空目录垃圾；且要避免"部分成功"。
+	badDirs := make([]string, 0)
+	for _, p := range req.Paths {
+		relFS, okPath := safeRel(p)
+		if !okPath || !pathIsDir(relFS) {
+			continue
+		}
+		rel := filepath.ToSlash(relFS)
+		if isSelfOrDescendant(targetRel, rel) {
+			badDirs = append(badDirs, filepath.Base(rel))
+		}
+	}
+	if len(badDirs) > 0 {
+		c.JSON(400, gin.H{"error": "不能把文件夹移动到它自己或它的子目录里：" + strings.Join(badDirs, "、")})
+		return
+	}
 	if err := os.MkdirAll(targetDir, 0755); err != nil {
 		c.JSON(500, gin.H{"error": err.Error()})
 		return

@@ -27,7 +27,6 @@ const { path, dirs, files, total, allPaths, load, removePaths: removeItems } = u
 
 const moveInitial = ref('')
 const moveFallbacks = ref<string[]>([])
-const moveBlocked = ref<(p: string) => boolean>(() => false)
 const showMove = ref(false)
 
 // 重命名对话框状态：单个选中项的路径 / 名称 / 类型，从当前数据源里取。
@@ -80,10 +79,9 @@ function openMedia(f: any) {
 /** 打开移动对话框：不再调用 api.dirs()（全树扫描的慢源），目录数据由 useDirList 逐层加载。 */
 function openMove() {
   if (!selected.value.size) return
-  const ctx = prepareMoveContext(normalizeSelection([...selected.value]), path.value)
+  const ctx = prepareMoveContext(path.value)
   moveInitial.value = ctx.initial
   moveFallbacks.value = ctx.fallbacks
-  moveBlocked.value = ctx.blocked
   showMove.value = true
 }
 
@@ -187,7 +185,6 @@ onMounted(() => load(props.dir || ''))
       :paths="normalizeSelection([...selected])"
       :initial="moveInitial"
       :fallbacks="moveFallbacks"
-      :blocked="moveBlocked"
       @done="onMoveDone"
     />
 

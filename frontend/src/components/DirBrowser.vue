@@ -15,7 +15,6 @@ const props = defineProps<{
   selectMode?: boolean                  // 是否处于选择态（显示 checkbox、隐藏右侧按钮）
   selected?: Set<string>                // 选中集
   target?: string                       // 当前选中的移动目标（高亮，仅 pick 模式）
-  isBlocked?: (p: string) => boolean    // 目录是否禁止选为目标（按钮禁用，Q10）
   highlight?: string                    // 高亮定位路径（查看器返回）
   onTouchStartH?: (p: string) => void   // 长按手势：转发给父级 useSelection
   onTouchEndH?: () => void
@@ -66,7 +65,7 @@ watch(() => [props.path, props.dirs, props.files], () => nextTick(scrollHighligh
         <span class="ico">📁</span>
         <span class="name">{{ d.name }}</span>
         <button v-if="actionLabel && !selectMode" class="view-photos" :class="{ 'pick-btn': actionLabel === '选择' }"
-                :disabled="isBlocked?.(d.path) ?? false" @click.stop="emit('action', d.path)">{{ actionLabel }}</button>
+                @click.stop="emit('action', d.path)">{{ actionLabel }}</button>
       </div>
       <!-- files -->
       <div v-for="f in files" :key="f.path" class="fv-item file" :data-path="f.path"

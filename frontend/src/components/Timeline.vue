@@ -49,11 +49,10 @@ const bulk = useBulkSelect()
 // 全 UI 冻结跟随批量模态：模态在则冻结，关掉则解冻。
 watch(() => bulk.state.value.active, (v) => emit('freeze', v))
 
-// 移动对话框：照片视图不过滤自身及后代（Q7）；导航上下文由 prepareMoveContext 算好。
+// 移动对话框：导航上下文由 prepareMoveContext 算好。
 const showMove = ref(false)
 const moveInitial = ref('')
 const moveFallbacks = ref<string[]>([])
-const moveBlocked = ref<(p: string) => boolean>(() => false)
 
 // 重命名对话框：照片视图选中项都是文件，isDir 恒为 false。
 const showRename = ref(false)
@@ -144,10 +143,9 @@ function openMove() {
   if (!selected.value.size) return
   // 不再调用 api.dirs()（全树扫描的慢源）。照片视图当前目录取分类（「全部」视为根）。
   const currentDir = props.category === '全部' ? '' : props.category
-  const ctx = prepareMoveContext([...selected.value], currentDir)
+  const ctx = prepareMoveContext(currentDir)
   moveInitial.value = ctx.initial
   moveFallbacks.value = ctx.fallbacks
-  moveBlocked.value = ctx.blocked
   showMove.value = true
 }
 
@@ -321,7 +319,6 @@ watch(() => props.category, () => {
       :paths="[...selected]"
       :initial="moveInitial"
       :fallbacks="moveFallbacks"
-      :blocked="moveBlocked"
       @done="onMoveDone"
     />
 
