@@ -4,6 +4,7 @@
 // paths 由视图算好传入；initial/fallbacks/blocked 由 prepareMoveContext 算好传入。
 // 交互：浏览目录/点面包屑即设当前目录为目标；底部「确认」「取消」，确认时自动预扫。
 // 无重名直接搬并关窗；有重名弹策略菜单；非法移动（移进自身/后代）由后端报 400，toast 后保持对话框打开。
+// 目录选择器面包屑旁可「＋ 新建文件夹」：复用 NewFolderDialog，建完刷新列表 + 目标设为新目录 + 高亮 1s。
 import { ref, watch } from 'vue'
 import { api } from '../api'
 import { toast } from '../toast'
@@ -11,6 +12,7 @@ import { partitionNoOp } from '../logic'
 import { setLastMoveTarget } from '../composables/useAssetActions'
 import { useDirList } from '../composables/useDirList'
 import DirBrowser from './DirBrowser.vue'
+import NewFolderDialog from './NewFolderDialog.vue'
 
 const props = defineProps<{
   show: boolean
@@ -27,6 +29,8 @@ const moveTarget = ref('')
 const conflicts = ref<any[]>([])
 const noOpCount = ref(0)
 const busy = ref(false)
+const showNewFolder = ref(false)       // 新建文件夹对话框（复用文件视图同款控件）
+const newFolderHighlight = ref('')     // 新建后高亮新目录 1s
 
 // 目标浏览目录：对话框自己持有数据源（DirBrowser 只渲染），打开时按 initial/fallbacks 加载。
 const {
@@ -43,6 +47,8 @@ watch(() => props.show, (v) => {
   moveTarget.value = props.initial
   conflicts.value = []
   noOpCount.value = partitionNoOp(props.paths, props.initial).noOp.length
+  showNewFolder.value = false
+  newFolderHighlight.value = ''
   loadDir(props.initial, props.fallbacks)
 })
 
@@ -50,6 +56,19 @@ watch(() => props.show, (v) => {
 function onBrowseNavigate(p: string) {
   loadDir(p)
   moveTarget.value = p
+}
+
+/** 打开新建文件夹对话框：在当前浏览目录下创建（复用文件视图同款控件）。 */
+function openNewFolder() {
+  showNewFolder.value = true
+}
+
+/** 新建完成：刷新当前浏览目录 → 目标设为新目录 → 滚动定位并高亮新目录 1s。 */
+async function onNewFolderDone(p: string) {
+  await loadDir(browsePath.value)
+  moveTarget.value = p
+  newFolderHighlight.value = p
+  setTimeout(() => { if (newFolderHighlight.value === p) newFolderHighlight.value = '' }, 1000)
 }
 
 watch(moveTarget, (t) => {
@@ -123,9 +142,14 @@ async function resolve(strategy: string) {
         :files="browseFiles"
         action-label="选择"
         :target="moveTarget"
+        :highlight="newFolderHighlight"
         @navigate="onBrowseNavigate"
         @action="moveTarget = $event"
-      />
+      >
+        <template #toolbar>
+          <button class="fv-select-btn" @click="openNewFolder">＋ 新建文件夹</button>
+        </template>
+      </DirBrowser>
       <p class="pick-target">目标目录：<b>/{{ moveTarget || '(根)' }}</b></p>
       <p v-if="noOpCount" class="hint">其中 {{ noOpCount }} 项已在目标目录，将自动跳过。</p>
       <div v-if="conflicts.length" class="conflict">
@@ -138,6 +162,13 @@ async function resolve(strategy: string) {
       </div>
       <button v-else :disabled="busy" @click="confirm">确认</button>
       <button @click="close">取消</button>
+
+      <!-- 新建文件夹对话框：复用文件视图同款控件，叠在移动对话框之上 -->
+      <NewFolderDialog
+        v-model:show="showNewFolder"
+        :parent="browsePath"
+        @done="onNewFolderDone"
+      />
     </div>
   </div>
 </template>

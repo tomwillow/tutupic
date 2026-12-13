@@ -1,5 +1,5 @@
 <script setup lang="ts">
-// 新建文件夹对话框：文件视图专用（不进移动对话框，避免干扰）。
+// 新建文件夹对话框：文件视图 / 移动对话框（目录选择器面包屑旁）共用。
 // 在当前目录 parent 下建子目录；Enter 确认 / Esc 取消；焦点默认在输入框。
 // 成功后 emit done(path) 由父级刷新并定位。后端 MkdirAll 幂等：重名不报错，原样返回该路径。
 import { ref, watch, nextTick } from 'vue'

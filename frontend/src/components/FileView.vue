@@ -197,7 +197,7 @@ onMounted(() => load(props.dir || ''))
       @done="onRenameDone"
     />
 
-    <!-- 新建文件夹对话框：仅文件视图，不进 DirBrowser 以免污染移动对话框 -->
+    <!-- 新建文件夹对话框：文件视图用；移动对话框内也复用同一控件 -->
     <NewFolderDialog
       v-model:show="showNewFolder"
       :parent="path"
