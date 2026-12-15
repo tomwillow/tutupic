@@ -186,35 +186,41 @@ func (s *Server) thumbnail(c *gin.Context) {
 		c.Status(400)
 		return
 	}
-	abs := thumb.CacheAbsPath(rel, size)
+	a, err := db.GetByPath(rel)
+	if err != nil {
+		// DB 还没索引到这张（首次扫描进行中）：按文件现场构造 Asset。
+		srcAbs := filepath.Join(config.C.PhotosRoot, filepath.FromSlash(rel))
+		fi, e := os.Stat(srcAbs)
+		if e != nil {
+			c.Status(404)
+			return
+		}
+		ext := strings.ToLower(filepath.Ext(rel))
+		mt := "image"
+		if ext == ".cr2" {
+			mt = "cr2"
+		}
+		if ext == ".mp4" || ext == ".mov" || ext == ".avi" || ext == ".mts" {
+			mt = "video"
+		}
+		a = &db.Asset{Path: rel, MediaType: mt, Mtime: fi.ModTime().Unix(), TakenAt: fi.ModTime().Unix(), SizeBytes: fi.Size()}
+	}
+	if err := thumb.Refresh(a); err != nil {
+		c.Status(404)
+		return
+	}
+	abs := thumb.CacheAbsPath(a, size)
 	if abs == "" {
 		c.Status(400)
 		return
 	}
 	if _, err := os.Stat(abs); os.IsNotExist(err) {
-		a, err := db.GetByPath(rel)
-		if err != nil {
-			// DB 还没索引到这张（首次扫描进行中）：按文件现场构造 Asset 生成
-			srcAbs := filepath.Join(config.C.PhotosRoot, filepath.FromSlash(rel))
-			if fi, e := os.Stat(srcAbs); e == nil {
-				ext := strings.ToLower(filepath.Ext(rel))
-				mt := "image"
-				if ext == ".cr2" {
-					mt = "cr2"
-				}
-				if ext == ".mp4" || ext == ".mov" || ext == ".avi" || ext == ".mts" {
-					mt = "video"
-				}
-				a = &db.Asset{Path: rel, MediaType: mt, Mtime: fi.ModTime().Unix(), TakenAt: fi.ModTime().Unix(), SizeBytes: fi.Size()}
-			} else {
-				c.Status(404)
-				return
-			}
-		}
 		if _, err := thumb.Generate(a); err != nil {
 			c.JSON(500, gin.H{"error": err.Error()})
 			return
 		}
+		// Generate 返回最后一档；这里必须重新按请求尺寸定位。
+		abs = thumb.CacheAbsPath(a, size)
 	}
 	c.File(abs)
 }
@@ -232,13 +238,21 @@ func (s *Server) original(c *gin.Context) {
 		return
 	}
 	if a.MediaType == "cr2" {
-		abs := thumb.CacheAbsPath(rel, 1024)
+		if err := thumb.Refresh(a); err != nil {
+			c.Status(404)
+			return
+		}
+		abs := thumb.CacheAbsPath(a, 1024)
 		if abs == "" {
 			c.Status(404)
 			return
 		}
 		if _, err := os.Stat(abs); os.IsNotExist(err) {
-			thumb.Generate(a)
+			if _, err := thumb.Generate(a); err != nil {
+				c.Status(500)
+				return
+			}
+			abs = thumb.CacheAbsPath(a, 1024)
 		}
 		c.Header("Content-Type", "image/jpeg")
 		c.File(abs)

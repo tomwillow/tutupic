@@ -2,6 +2,13 @@
 
 export type SwipeResult = 'next' | 'prev' | 'none'
 
+const videoExts = new Set(['.mp4', '.mov', '.avi', '.mts'])
+
+/** 文件视图按扩展名识别视频，与后端媒体扫描保持一致。 */
+export function isVideoFile(ext: string): boolean {
+  return videoExts.has(ext.toLowerCase())
+}
+
 /**
  * 手势结束后的滑动判定。
  * dx>0 是右滑（看上一张），dx<0 是左滑（下一张）。

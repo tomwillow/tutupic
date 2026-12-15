@@ -9,13 +9,22 @@ WORKDIR /src
 COPY backend/ ./
 RUN go mod tidy && go build -o /tutupic-server ./cmd/server
 
-# ============ 运行阶段：Debian + dcraw ============
-# dcraw 用于 CR2 原始格式转码；ca-certificates/tzdata 常规依赖
+# ============ 运行阶段：Debian + dcraw + ffmpeg ============
 FROM debian:bookworm-slim
 
-RUN apt-get update && apt-get install -y --no-install-recommends \
-    dcraw ca-certificates tzdata \
-    && rm -rf /var/lib/apt/lists/*
+# 系统工具独立成层并置于源码复制前：正常构建命中 Docker 层缓存，不重复下载 ffmpeg。
+# 与 aphrodite 一样使用 USTC 源；镜像源写死，避免 ARG 在某些构建环境中展开为空。
+RUN set -eux; \
+    MIRROR='mirrors.ustc.edu.cn'; \
+    if [ -f /etc/apt/sources.list.d/debian.sources ]; then \
+        sed -i "s|deb.debian.org|$MIRROR|g" /etc/apt/sources.list.d/debian.sources; \
+    fi; \
+    if [ -f /etc/apt/sources.list ]; then \
+        sed -i "s|deb.debian.org|$MIRROR|g" /etc/apt/sources.list; \
+    fi; \
+    apt-get update; \
+    apt-get install -y --no-install-recommends dcraw ffmpeg ca-certificates tzdata; \
+    rm -rf /var/lib/apt/lists/*
 
 WORKDIR /app
 COPY --from=builder /tutupic-server /app/tutupic-server

@@ -50,10 +50,18 @@ func main() {
 		if a.MediaType == "video" {
 			return
 		}
-		if existing, err := db.GetByPath(a.Path); err == nil && existing.ThumbStatus == 1 {
-			return // 已标记完成
+		if err := thumb.Refresh(a); err != nil {
+			return
 		}
-		if p := thumb.CacheAbsPath(a.Path, 320); p != "" {
+		if existing, err := db.GetByPath(a.Path); err == nil && existing.ThumbStatus == 1 {
+			// 状态只表示该指纹曾成功；仍须确认当前指纹的缓存存在。
+			if p := thumb.CacheAbsPath(a, 320); p != "" {
+				if _, err := os.Stat(p); err == nil {
+					return
+				}
+			}
+		}
+		if p := thumb.CacheAbsPath(a, 320); p != "" {
 			if _, err := os.Stat(p); err == nil {
 				// 缓存文件已在（之前生成过），补标状态即可
 				db.SetThumbStatusByPath(a.Path, 1)

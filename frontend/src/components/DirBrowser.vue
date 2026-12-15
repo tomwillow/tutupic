@@ -4,6 +4,7 @@
 // 导航/勾选/看图等交互一律 emit 给父级，加载与移除在父级的数据源上完成。
 import { watch, nextTick } from 'vue'
 import Breadcrumb from './Breadcrumb.vue'
+import { isVideoFile } from '../logic'
 
 type Dir = { name: string; path: string }
 
@@ -73,10 +74,11 @@ watch(() => [props.path, props.dirs, props.files], () => nextTick(scrollHighligh
            @click="onRowClick(f, false)"
            @touchstart="onTouchStartH?.(f.path)" @touchend="onTouchEndH?.()" @touchmove="onTouchMoveH?.()">
         <input v-if="selectMode" type="checkbox" :checked="selected?.has(f.path)" @click.stop="emit('toggle', f.path)" />
-        <span v-if="f.is_media" class="thumb">
-          <img v-if="f.ext !== '.mp4' && f.ext !== '.mov' && f.ext !== '.avi' && f.ext !== '.mts'"
-               :src="`/api/thumb?path=${encodeURIComponent(f.path)}&size=320`" loading="lazy" />
-          <span v-else>🎬</span>
+        <span v-if="f.is_media" class="thumb" :class="{ 'video-thumb': isVideoFile(f.ext) }">
+          <span v-if="isVideoFile(f.ext)" class="video-fallback" aria-hidden="true">🎬</span>
+          <img :src="`/api/thumb?path=${encodeURIComponent(f.path)}&size=320`" loading="lazy"
+               @error="($event.target as HTMLImageElement).style.display = 'none'" />
+          <span v-if="isVideoFile(f.ext)" class="play">▶</span>
         </span>
         <span v-else class="ico">📄</span>
         <span class="name">{{ f.name }}</span>

@@ -50,7 +50,9 @@ input, select { font: inherit; border: 1px solid var(--border); border-radius: 8
 .cell.just-viewed { outline: 3px solid var(--accent); outline-offset: -3px; }
 .badge { position: absolute; top: 4px; left: 4px; background: rgba(0,0,0,.6); color: #fff; font-size: 10px; padding: 1px 5px; border-radius: 4px; }
 .video-thumb { position: relative; width: 100%; height: 100%; }
-.video-thumb .play { position: absolute; inset: 0; display: grid; place-items: center; color: #fff; font-size: 24px; text-shadow: 0 1px 4px #000; }
+.video-thumb img { position: relative; z-index: 1; }
+.video-fallback { position: absolute; inset: 0; display: grid; place-items: center; font-size: 24px; }
+.video-thumb .play { position: absolute; left: 50%; top: 50%; transform: translate(-50%, -50%); z-index: 2; width: 40px; height: 40px; display: grid; place-items: center; border-radius: 50%; background: rgba(0,0,0,.55); color: #fff; font-size: 20px; line-height: 1; padding-left: 2px; pointer-events: none; }
 .loading, .empty { text-align: center; color: var(--muted); padding: 32px; }
 .load-more { display: block; margin: 20px auto; }
 /* 触底继续上拖露出的「已到底」分割条 */
@@ -95,6 +97,7 @@ input, select { font: inherit; border: 1px solid var(--border); border-radius: 8
 .fv-item.dir .name { flex: 1; }
 .fv-item .thumb { width: 48px; height: 48px; flex: none; border-radius: 4px; overflow: hidden; background: #eee; display: grid; place-items: center; }
 .fv-item .thumb img { width: 100%; height: 100%; object-fit: cover; }
+.fv-item .video-thumb .play { width: 28px; height: 28px; font-size: 14px; }
 /* 移动对话框中作为目标高亮的行 */
 .fv-item.is-target { background: #ffe9e9; box-shadow: inset 3px 0 0 var(--accent); }
 .fv-item .view-photos.pick-btn { color: var(--text); border-color: var(--border); }

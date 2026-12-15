@@ -16,6 +16,8 @@ import (
 	"path/filepath"
 	"strconv"
 	"strings"
+	"sync"
+	"time"
 
 	"golang.org/x/image/draw"
 
@@ -23,49 +25,95 @@ import (
 	"tutupic/internal/db"
 )
 
-// Generate 为一张资产生成多级缩略图，写入独立缓存目录（hash 分目录）。
-// 返回主缩略图（最大档）的相对缓存路径。
+const (
+	videoTimeout    = 120 * time.Second
+	blackThreshold  = 32
+	blackPixelRatio = 0.98
+	frameWidth      = 64
+	frameHeight     = 36
+)
+
+var (
+	pathLocks  sync.Map // map[string]*sync.Mutex，防止同路径并发生成和清理
+	videoSlots = make(chan struct{}, 2)
+)
+
+// Generate 为资产生成多级缩略图。文件大小和 mtime 参与缓存键，覆盖同名文件后自动失效。
 func Generate(a *db.Asset) (string, error) {
-	abs := filepath.Join(config.C.PhotosRoot, filepath.FromSlash(a.Path))
+	if err := Refresh(a); err != nil {
+		return "", err
+	}
+	lock := pathLock(a.Path)
+	lock.Lock()
+	defer lock.Unlock()
+
 	hash, err := hashPath(a.Path)
 	if err != nil {
 		return "", err
 	}
-	// 读取原始图像：普通格式直接解码，CR2 用 dcraw 转出的 PPM
-	img, err := decode(abs, a.MediaType)
+	fp := fingerprint(a)
+	var img image.Image
+	abs := filepath.Join(config.C.PhotosRoot, filepath.FromSlash(a.Path))
+	if a.MediaType == "video" {
+		img, err = decodeVideo(abs)
+	} else {
+		img, err = decode(abs, a.MediaType)
+	}
 	if err != nil {
 		return "", err
 	}
+
+	current := make(map[string]bool, len(config.C.ThumbSizes))
 	var outPath string
 	for _, size := range config.C.ThumbSizes {
-		outPath = cachePath(hash, size)
-		if _, err := os.Stat(outPath); err == nil {
-			continue // 已生成
+		outPath = cachePath(hash, fp, size)
+		current[outPath] = true
+		if info, err := os.Stat(outPath); err == nil && info.Size() > 0 {
+			continue
 		}
-		resized := resize(img, size)
-		if err := os.MkdirAll(filepath.Dir(outPath), 0755); err != nil {
-			return "", err
-		}
-		f, err := os.Create(outPath)
-		if err != nil {
-			return "", err
-		}
-		err = jpeg.Encode(f, resized, &jpeg.Options{Quality: 82})
-		f.Close()
-		if err != nil {
+		if err := writeJPEG(outPath, resize(img, size)); err != nil {
 			return "", err
 		}
 	}
-	return cachePath(hash, config.C.ThumbSizes[len(config.C.ThumbSizes)-1]), nil
+	// 只有所有尺寸都成功后，才清理同路径的旧版本及旧版路径哈希缓存。
+	cleanupOldCaches(hash, current)
+	return outPath, nil
 }
 
-// CacheAbsPath 由（相对路径, 尺寸）定位缓存文件，供 API 直接服务。
-func CacheAbsPath(rel string, size int) string {
-	h, err := hashPath(rel)
+// Refresh 以文件现场信息刷新指纹，避免使用扫描后过期的数据库大小/mtime。
+func Refresh(a *db.Asset) error {
+	if a == nil || a.Path == "" {
+		return fmt.Errorf("资产路径为空")
+	}
+	fi, err := os.Stat(filepath.Join(config.C.PhotosRoot, filepath.FromSlash(a.Path)))
+	if err != nil {
+		return err
+	}
+	a.SizeBytes = fi.Size()
+	a.Mtime = fi.ModTime().Unix()
+	return nil
+}
+
+// CacheAbsPath 由资产指纹和尺寸定位缓存文件。
+func CacheAbsPath(a *db.Asset, size int) string {
+	if a == nil {
+		return ""
+	}
+	hash, err := hashPath(a.Path)
 	if err != nil {
 		return ""
 	}
-	return cachePath(h, size)
+	return cachePath(hash, fingerprint(a), size)
+}
+
+func fingerprint(a *db.Asset) string {
+	// v2：视频检测图不再直接充当缩略图，版本前缀确保旧的低清灰度缓存自动失效。
+	return "v2-" + strconv.FormatInt(a.SizeBytes, 10) + "-" + strconv.FormatInt(a.Mtime, 10)
+}
+
+func pathLock(path string) *sync.Mutex {
+	v, _ := pathLocks.LoadOrStore(path, &sync.Mutex{})
+	return v.(*sync.Mutex)
 }
 
 func hashPath(rel string) (string, error) {
@@ -73,15 +121,57 @@ func hashPath(rel string) (string, error) {
 	return hex.EncodeToString(h[:]), nil
 }
 
-func cachePath(hash string, size int) string {
-	return filepath.Join(config.C.CacheDir, hash[:2], hash[2:4], hash+"_"+strconv.Itoa(size)+".jpg")
+func cacheDir(hash string) string {
+	return filepath.Join(config.C.CacheDir, hash[:2], hash[2:4], hash)
+}
+
+func cachePath(hash, fp string, size int) string {
+	return filepath.Join(cacheDir(hash), fp+"_"+strconv.Itoa(size)+".jpg")
+}
+
+func cleanupOldCaches(hash string, current map[string]bool) {
+	entries, _ := os.ReadDir(cacheDir(hash))
+	for _, entry := range entries {
+		if entry.IsDir() || !strings.HasSuffix(entry.Name(), ".jpg") {
+			continue
+		}
+		path := filepath.Join(cacheDir(hash), entry.Name())
+		if !current[path] {
+			_ = os.Remove(path)
+		}
+	}
+	// 清理旧结构 cache/xx/yy/<hash>_<size>.jpg。
+	parent := filepath.Dir(cacheDir(hash))
+	entries, _ = os.ReadDir(parent)
+	for _, entry := range entries {
+		if !entry.IsDir() && strings.HasPrefix(entry.Name(), hash+"_") && strings.HasSuffix(entry.Name(), ".jpg") {
+			_ = os.Remove(filepath.Join(parent, entry.Name()))
+		}
+	}
+}
+
+func writeJPEG(path string, img image.Image) error {
+	if err := os.MkdirAll(filepath.Dir(path), 0755); err != nil {
+		return err
+	}
+	f, err := os.CreateTemp(filepath.Dir(path), ".thumb-*.jpg")
+	if err != nil {
+		return err
+	}
+	tmp := f.Name()
+	defer os.Remove(tmp)
+	if err := jpeg.Encode(f, img, &jpeg.Options{Quality: 82}); err != nil {
+		f.Close()
+		return err
+	}
+	if err := f.Close(); err != nil {
+		return err
+	}
+	return os.Rename(tmp, path)
 }
 
 // decode 把源图解码为 image.Image。
 func decode(abs, mediaType string) (image.Image, error) {
-	if mediaType == "video" {
-		return nil, fmt.Errorf("video 不生成静态缩略图（由前端视频首帧处理）")
-	}
 	if mediaType == "cr2" {
 		return decodeCR2(abs)
 	}
@@ -97,7 +187,7 @@ func decode(abs, mediaType string) (image.Image, error) {
 	return img, nil
 }
 
-// decodeCR2 用 dcraw 把 CR2 转 PPM 再解码。dcraw 需系统安装（libraw-tools）。
+// decodeCR2 用 dcraw 把 CR2 转 PPM 再解码。
 func decodeCR2(abs string) (image.Image, error) {
 	tool := "dcraw"
 	if config.C.CR2Tool != "" && config.C.CR2Tool != "auto" {
@@ -106,7 +196,7 @@ func decodeCR2(abs string) (image.Image, error) {
 	if _, err := exec.LookPath(tool); err != nil {
 		return nil, fmt.Errorf("CR2 需要 %s，请先安装 libraw-tools: %w", tool, err)
 	}
-	cmd := exec.Command(tool, "-c", "-q", "3", abs) // -c 输出到 stdout，-q3 快速插值
+	cmd := exec.Command(tool, "-c", "-q", "3", abs)
 	var out bytes.Buffer
 	cmd.Stdout = &out
 	if err := cmd.Run(); err != nil {
@@ -136,7 +226,7 @@ func resize(img image.Image, size int) image.Image {
 	return dst
 }
 
-// IsCR2ToolAvailable 检查 CR2 转码工具是否就绪（用于启动自检）。
+// IsCR2ToolAvailable 检查 CR2 转码工具是否就绪。
 func IsCR2ToolAvailable() bool {
 	if config.C.CR2Tool != "" && config.C.CR2Tool != "auto" {
 		_, err := exec.LookPath(config.C.CR2Tool)
@@ -150,8 +240,6 @@ func IsCR2ToolAvailable() bool {
 	return false
 }
 
-// EnsurePPMDecoder 通过注册 ensure 包确保 PPM 解码器可用。
-// gox/image 不带 PPM 解码，这里用简易 PPM 解码兜底（dcraw -c 输出 P6）。
 func init() {
 	image.RegisterFormat("ppm", "P6", decodePPM, decodePPMConfig)
 }
@@ -178,7 +266,7 @@ func decodePPM(r io.Reader) (image.Image, error) {
 	i := 0
 	for y := 0; y < h.h; y++ {
 		for x := 0; x < h.w; x++ {
-			img.SetRGBA(x, y, color.RGBA{data[i], data[i+1], data[i+2], 255})
+			img.SetRGBA(x, y, color.RGBA{R: data[i], G: data[i+1], B: data[i+2], A: 255})
 			i += 3
 		}
 	}
@@ -209,6 +297,5 @@ func readPPMHeader(br *bufio.Reader) (ppmHeader, error) {
 	if w <= 0 || h <= 0 {
 		return ppmHeader{}, fmt.Errorf("PPM 尺寸非法 %dx%d", w, h)
 	}
-	//  consuma 剩余header（maxval 行之后已经读完4个token）
 	return ppmHeader{w, h}, nil
 }

@@ -297,7 +297,8 @@ watch(() => props.category, () => {
              @touchstart="onTouchStart(a.path)" @touchend="onTouchEnd" @touchmove="onTouchMove">
           <img v-if="a.media_type !== 'video'" :src="a.thumb_url" :alt="a.path" loading="lazy" />
           <div v-else class="video-thumb">
-            <img :src="a.thumb_url" :alt="a.path" loading="lazy" />
+            <span class="video-fallback" aria-hidden="true">🎬</span>
+            <img :src="a.thumb_url" :alt="a.path" loading="lazy" @error="($event.target as HTMLImageElement).style.display = 'none'" />
             <span class="play">▶</span>
           </div>
           <span v-if="a.media_type === 'cr2'" class="badge">RAW</span>
