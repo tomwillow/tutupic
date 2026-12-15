@@ -1,7 +1,7 @@
 <script setup lang="ts">
-import { ref, watch, onMounted, computed } from 'vue'
+import { ref, watch, onMounted, computed, nextTick } from 'vue'
 import { type Asset } from '../api'
-import { normalizeSelection } from '../logic'
+import { normalizeSelection, scrollTopForNavigate } from '../logic'
 import { useSelection } from '../composables/useSelection'
 import { useDirList } from '../composables/useDirList'
 import { deleteSelected, prepareMoveContext } from '../composables/useAssetActions'
@@ -53,10 +53,23 @@ const {
   onChange: (s) => emit('selection-change', s),
 })
 
+// === 目录导航滚动位置（Q4=b / Q8）：下钻归零、上溯恢复进入前的位置 ===
+// 滚动宿主是 .main（overflow-y:auto），与 Timeline 一致。
+const rootEl = ref<HTMLElement | null>(null)
+const scrollMemo = ref<Record<string, number>>({}) // path -> 离开时的 scrollTop
+
+function scrollHost(): HTMLElement | null {
+  return (rootEl.value?.parentElement as HTMLElement) ?? null
+}
+
 // 目录导航：DirBrowser 只上报点击，加载由本视图在唯一数据源上完成
 function onNavigate(p: string) {
+  const host = scrollHost()
+  const from = path.value
+  const decision = scrollTopForNavigate(from, p, scrollMemo.value, host?.scrollTop ?? 0)
+  scrollMemo.value = decision.memo
   exitSelectMode()
-  load(p)
+  load(p).then(() => nextTick(() => { if (host) host.scrollTop = decision.top }))
   emit('dir-change', p)
 }
 function viewPhotos(d: string) { emit('view-photos', d) }
@@ -141,14 +154,18 @@ defineExpose({ openMove, doDelete, openRename, syncRemoved })
 // 外部（URL/popstate）改变目录时同步：与本视图当前目录不同才加载，避免回环重载。
 watch(() => props.dir, (d) => {
   if (d === undefined || d === path.value) return
+  const host = scrollHost()
+  const from = path.value
+  const decision = scrollTopForNavigate(from, d, scrollMemo.value, host?.scrollTop ?? 0)
+  scrollMemo.value = decision.memo
   exitSelectMode()
-  load(d)
+  load(d).then(() => nextTick(() => { if (host) host.scrollTop = decision.top }))
 })
 onMounted(() => load(props.dir || ''))
 </script>
 
 <template>
-  <div class="fileview">
+  <div class="fileview" ref="rootEl">
     <DirBrowser
       :path="path"
       :dirs="dirs"

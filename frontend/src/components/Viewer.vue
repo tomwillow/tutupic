@@ -1,13 +1,18 @@
 <script setup lang="ts">
 import { ref, computed, watch, onMounted, onUnmounted, nextTick } from 'vue'
-import { api, originalUrl, videoUrl, previewUrl, type Asset } from '../api'
-import { resolveSwipe, isTap, trackTransform, settleSwipe, COMMIT_FREEZE_FRAMES } from '../logic'
+import { api, originalUrl, videoUrl, type Asset } from '../api'
+import {
+  resolveSwipe, isTap, trackTransform, settleSwipe, COMMIT_FREEZE_FRAMES,
+  slideSourceTiers, formatPageLabel, shouldPrefetchMore, detailSections, type SlideRole,
+} from '../logic'
 import { deleteSelected } from '../composables/useAssetActions'
 
 const props = defineProps<{
   list: Asset[]
   index: number
   origin: 'photo' | 'file'
+  total?: number
+  loadMore?: () => Promise<void>
 }>()
 const emit = defineEmits<{
   close: [currentPath: string]
@@ -18,7 +23,6 @@ const idx = ref(props.index)
 const immersive = ref(false)
 const infoOpen = ref(false)
 const detail = ref<any>(null)
-const originalLoading = ref(false)
 const originalFailed = ref(false)
 const originalReady = ref(false)
 
@@ -36,24 +40,62 @@ const committing = ref(false) // 提交复位的那一帧：轨道过渡必须�
 const stageW = ref(1)
 
 const current = computed(() => props.list[idx.value])
-const pageLabel = computed(() => `${idx.value + 1}/${props.list.length}`)
+// 页码用总数 total（来自来源视图），缺省回落 list.length（如文件视图全量列表）
+const pageLabel = computed(() => formatPageLabel(idx.value, props.total ?? props.list.length))
 const isVideo = computed(() => current.value?.media_type === 'video')
+// 舞台短边（Q11=a）：用于判定 current 是否需要加载原图
+const stageH = ref(1)
+const stageMin = computed(() => Math.min(stageW.value, stageH.value))
+
+// === 分级预加载：每格按 320 打底 → 1024 覆盖（→ 条件原图），加载完成逐级切换 ===
+// tiers[asset.path] = 该图已成功加载的尺寸档位集合
+const loadedTiers = ref<Record<string, Set<number>>>({})
+
+function tiersOf(role: SlideRole, a: Asset | null): number[] {
+  if (!a) return []
+  return slideSourceTiers(role, a.media_type, stageMin.value, scale.value)
+}
+function srcOfTier(a: Asset, tier: number): string {
+  if (tier === 0) return originalUrl(a.path) + '&t=' + Date.now()
+  return `/api/thumb?path=${encodeURIComponent(a.path)}&size=${tier}`
+}
+function isTierLoaded(path: string, tier: number): boolean {
+  return !!loadedTiers.value[path]?.has(tier)
+}
+function onTierLoad(a: Asset, tier: number) {
+  if (!loadedTiers.value[a.path]) loadedTiers.value[a.path] = new Set()
+  loadedTiers.value[a.path].add(tier)
+}
+// 当前显示的档位：取已加载的最高级，否则最低级（打底图先显示）
+function activeTier(a: Asset, tiers: number[]): number {
+  let active = tiers[0] ?? 1024
+  for (const t of tiers) if (isTierLoaded(a.path, t)) active = t
+  return active
+}
+// 旧接口保留给现有 loadOriginal 状态提示：原图加载成功/失败标记
+function onOriginalLoaded() { originalReady.value = true; originalFailed.value = false }
+function onOriginalFailed() { originalFailed.value = true }
 const prev = computed(() => idx.value > 0 ? props.list[idx.value - 1] : null)
 const next = computed(() => idx.value < props.list.length - 1 ? props.list[idx.value + 1] : null)
 // 三图轨道位置：基准恒为 -100%（current 永远在中间那张）+ 手指位移，与 idx 无关
 const trackStyle = computed(() => trackTransform(idx.value, dragX.value, dragging.value, committing.value))
 
-function imgSrcOf(a: Asset | null) {
-  if (!a) return ''
-  return a.media_type === 'cr2' || a.media_type === 'image' ? originalUrl(a.path) : previewUrl(a.path)
+// 尺寸档位 → 图片 URL。tier=0 表示原图（带缓存旁路参数），其余为 /api/thumb?size=。
+function tierSrc(a: Asset, tier: number): string {
+  if (tier === 0) return originalUrl(a.path) + '&t=' + originalReqKey.value
+  return `/api/thumb?path=${encodeURIComponent(a.path)}&size=${tier}`
+}
+// tier 是否作为「可见覆盖层」：首档始终显示（打底），更高档加载完成后叠加覆盖。
+function tierVisible(a: Asset, tiers: number[], tier: number): boolean {
+  if (tier === tiers[0]) return true
+  return isTierLoaded(a.path, tier)
 }
 
 // 监听当前项而非 idx：删除后父级替换 list、同一 idx 指向下一张时也要刷新详情
 watch(() => current.value?.path, async () => {
   resetView()
   await loadDetail()
-  if (isVideo.value) { originalLoading.value = false; originalReady.value = false; return }
-  originalLoading.value = false
+  // originalLoading 由 computed 派生，这里只需复位底层状态；切图后 tier-0 不存在则自动回到未请求态
   originalFailed.value = false
   originalReady.value = false
 })
@@ -65,6 +107,33 @@ function resetView() {
 
 async function loadDetail() {
   try { detail.value = await api.detail(current.value.path) } catch (e) { detail.value = null }
+}
+
+// 详情页分区：文件属性 + EXIF 属性（纯函数，TDD 覆盖）
+const sections = computed(() => detailSections(detail.value))
+
+// 触底预加载下一页（仅 photo 来源，Q9/Q13）：距已加载末尾 2 张时无感加载
+const moreLoading = ref(false)
+const moreError = ref(false)
+watch([idx, () => props.list.length, () => props.total], () => {
+  if (props.origin !== 'photo' || !props.loadMore || moreError.value || moreLoading.value) return
+  const loaded = props.list.length
+  const total = props.total ?? loaded
+  if (shouldPrefetchMore(idx.value, loaded, total, false)) {
+    moreLoading.value = true
+    props.loadMore().then(() => { moreLoading.value = false }).catch(() => {
+      moreLoading.value = false; moreError.value = true
+    })
+  }
+})
+function retryMore() {
+  moreError.value = false
+  if (props.loadMore) {
+    moreLoading.value = true
+    props.loadMore().then(() => { moreLoading.value = false }).catch(() => {
+      moreLoading.value = false; moreError.value = true
+    })
+  }
 }
 
 function close() {
@@ -231,35 +300,47 @@ function onDoubleClick() {
   else resetView()
 }
 
-async function loadOriginal() {
-  if (originalLoading.value || originalReady.value) return
-  originalLoading.value = true
-  originalFailed.value = false
-  try {
-    await new Promise<void>((resolve, reject) => {
-      const img = new Image()
-      img.onload = () => resolve()
-      img.onerror = () => reject(new Error('fail'))
-      img.src = originalUrl(current.value.path) + '&t=' + Date.now()
-    })
-    originalReady.value = true
-  } catch (e) {
-    originalFailed.value = true
-  } finally {
-    originalLoading.value = false
-  }
-}
-function retryOriginal() { originalFailed.value = false; originalReady.value = false; loadOriginal() }
+// 原图（tier 0）由轨道内的 <img> 直接加载，状态由 img 的 load/error 驱动，不重复预取。
+const originalReqKey = ref(0)
+const currentTiers = computed(() => tiersOf('current', current.value))
+const originalRequested = computed(() => !isVideo.value && currentTiers.value.includes(0))
+const originalLoading = computed(() => originalRequested.value && !originalReady.value && !originalFailed.value)
 
-onMounted(() => { window.addEventListener('keydown', onKey); loadDetail() })
-onUnmounted(() => { window.removeEventListener('keydown', onKey); clearSettle() })
+function onTierImgLoad(a: Asset, tier: number) {
+  onTierLoad(a, tier)
+  if (tier === 0) onOriginalLoaded()
+}
+function onTierImgError(_a: Asset, tier: number) {
+  if (tier === 0) onOriginalFailed()
+}
+function loadOriginal() { /* 兼容：放大时 tiers 已自动加入 0 档，无需额外动作 */ }
+function retryOriginal() {
+  originalFailed.value = false
+  originalReady.value = false
+  originalReqKey.value++ // 变更 key 强制重建 tier-0 <img> 重新请求（附新时间戳绕缓存）
+}
+
+function measureStage() {
+  const el = document.querySelector('.stage') as HTMLElement | null
+  if (!el) return
+  stageW.value = el.clientWidth || 1
+  stageH.value = el.clientHeight || 1
+}
+onMounted(() => {
+  window.addEventListener('keydown', onKey)
+  window.addEventListener('resize', measureStage)
+  measureStage()
+  loadDetail()
+})
+onUnmounted(() => {
+  window.removeEventListener('keydown', onKey)
+  window.removeEventListener('resize', measureStage)
+  clearSettle()
+})
 </script>
 
 <template>
   <div class="viewer" :class="{ immersive }">
-    <div v-if="originalLoading" class="notice">正在加载原图…</div>
-    <div v-if="originalFailed" class="notice error" @click="retryOriginal">原图加载失败 · 点击重试</div>
-
     <div class="vtop">
       <button class="vbtn" @click="close">‹ 返回</button>
       <span class="page">{{ pageLabel }}</span>
@@ -267,22 +348,35 @@ onUnmounted(() => { window.removeEventListener('keydown', onKey); clearSettle() 
       <button class="vbtn" @click="infoOpen = !infoOpen">ⓘ</button>
     </div>
 
-    <!-- 三图轨道：触摸只绑在 stage，按钮不误触沉浸 -->
+    <!-- 三图轨道：触摸只绑在 stage，按钮不误触沉浸。
+         每格按 path+档位 设 key：切图时重建 DOM，杜绝复用旧位图闪现当前图。
+         320 打底先显，1024（及条件原图）加载完叠加覆盖。 -->
     <div class="stage"
          @touchstart="onTouchStart" @touchmove="onTouchMove" @touchend="onTouchEnd"
          @dblclick="onDoubleClick">
       <div class="track" :style="trackStyle">
         <div class="slide" v-if="prev">
-          <img :src="imgSrcOf(prev)" :alt="prev.path" draggable="false" />
+          <img v-for="t in tiersOf('prev', prev)" :key="`${prev.path}#${t}`" class="layer"
+               :class="{ hidden: !tierVisible(prev, tiersOf('prev', prev), t) }"
+               :src="tierSrc(prev, t)" :alt="prev.path" draggable="false"
+               @load="onTierImgLoad(prev, t)" />
         </div>
         <div class="slide" v-else></div>
         <div class="slide current">
-          <img v-if="!isVideo" :src="imgSrcOf(current)" :alt="current?.path" draggable="false"
-               :style="{ transform: `translate(${tx}px, ${ty}px) scale(${scale})` }" />
-          <video v-else :src="videoUrl(current?.path || '')" controls autoplay playsinline></video>
+          <template v-if="!isVideo">
+            <img v-for="t in currentTiers" :key="`${current.path}#${t}#${originalReqKey}`" class="layer"
+                 :class="{ hidden: !tierVisible(current, currentTiers, t) }"
+                 :src="tierSrc(current, t)" :alt="current?.path" draggable="false"
+                 :style="{ transform: `translate(${tx}px, ${ty}px) scale(${scale})` }"
+                 @load="onTierImgLoad(current, t)" @error="onTierImgError(current, t)" />
+          </template>
+          <video v-else :key="current.path" :src="videoUrl(current?.path || '')" controls autoplay playsinline></video>
         </div>
         <div class="slide" v-if="next">
-          <img :src="imgSrcOf(next)" :alt="next.path" draggable="false" />
+          <img v-for="t in tiersOf('next', next)" :key="`${next.path}#${t}`" class="layer"
+               :class="{ hidden: !tierVisible(next, tiersOf('next', next), t) }"
+               :src="tierSrc(next, t)" :alt="next.path" draggable="false"
+               @load="onTierImgLoad(next, t)" />
         </div>
         <div class="slide" v-else></div>
       </div>
@@ -291,6 +385,9 @@ onUnmounted(() => { window.removeEventListener('keydown', onKey); clearSettle() 
     <button v-if="idx > 0" class="nav left" @click="go(-1)">‹</button>
     <button v-if="idx < list.length - 1" class="nav right" @click="go(1)">›</button>
 
+    <div v-if="originalLoading" class="notice bottom">正在加载原图…</div>
+    <div v-if="moreError" class="notice bottom error" @click="retryMore">加载下一页失败 · 点击重试</div>
+
     <div class="vbottom">
       <button class="vbtn" :disabled="deleting" @click="onDelete">{{ deleting ? '删除中…' : '删除' }}</button>
       <button class="vbtn" @click="infoOpen = !infoOpen">更多</button>
@@ -298,15 +395,23 @@ onUnmounted(() => { window.removeEventListener('keydown', onKey); clearSettle() 
 
     <div v-if="infoOpen" class="info-panel" @click.self="infoOpen = false">
       <div class="info-card">
-        <h3>图片信息</h3>
-        <p class="path">{{ current?.path }}</p>
-        <template v-if="detail">
-          <p v-for="(v, k) in detail.exif" :key="k"><b>{{ k }}</b> {{ v }}</p>
-          <p><b>尺寸</b> {{ detail.width }}×{{ detail.height }}</p>
-          <p><b>大小</b> {{ (detail.size / 1024 / 1024).toFixed(2) }} MB</p>
-        </template>
-        <p v-else class="hint">加载中…</p>
-        <button @click="infoOpen = false">关闭</button>
+        <div class="info-head">
+          <h3>图片信息</h3>
+        </div>
+        <div class="info-body">
+          <p class="path">{{ current?.path }}</p>
+          <template v-if="detail">
+            <h4>文件属性</h4>
+            <p v-for="f in sections.file" :key="'f-' + f.label"><b>{{ f.label }}</b> {{ f.value }}</p>
+            <h4>EXIF 属性</h4>
+            <p v-if="sections.exif.length === 0" class="hint">无 EXIF 信息</p>
+            <p v-for="f in sections.exif" :key="'e-' + f.label"><b>{{ f.label }}</b> {{ f.value }}</p>
+          </template>
+          <p v-else class="hint">加载中…</p>
+        </div>
+        <div class="info-foot">
+          <button @click="infoOpen = false">关闭</button>
+        </div>
       </div>
     </div>
   </div>

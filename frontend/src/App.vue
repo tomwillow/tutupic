@@ -53,6 +53,7 @@ const viewerOpen = ref(false)
 const viewerList = ref<Asset[]>([])
 const viewerIndex = ref(0)
 const viewerOrigin = ref<'photo' | 'file'>('photo')
+const viewerTotal = ref(0) // 总数（含未加载），照片视图来自 Timeline.total
 const highlightPath = ref('')
 
 // 是否由 popstate 触发的状态更新（避免重复 pushState）
@@ -75,11 +76,18 @@ function pushURL() {
   window.history.pushState({}, '', url)
 }
 
-function openViewer(list: Asset[], index: number, origin: 'photo' | 'file') {
+function openViewer(list: Asset[], index: number, origin: 'photo' | 'file', total?: number) {
   viewerList.value = list
   viewerIndex.value = index
   viewerOrigin.value = origin
+  viewerTotal.value = total ?? list.length
   viewerOpen.value = true
+}
+
+/** 查看器触底：仅 photo 来源有下一页可加载；file 来源是全量列表，返回已 resolve 的 no-op。 */
+function viewerLoadMore(): Promise<void> {
+  if (viewerOrigin.value === 'photo') return timelineRef.value?.loadMoreForViewer() ?? Promise.resolve()
+  return Promise.resolve()
 }
 
 function onViewerClosed(currentPath: string) {
@@ -94,6 +102,7 @@ function onViewerClosed(currentPath: string) {
 // 文件视图 viewerList 是 openMedia 时的拷贝，与 FileView.files 独立。
 function onViewerDeleted(path: string) {
   viewerList.value = viewerList.value.filter(a => a.path !== path)
+  if (viewerTotal.value > 0) viewerTotal.value--
   if (viewerOrigin.value === 'photo') timelineRef.value?.removePaths([path])
   else fileViewRef.value?.syncRemoved([path])
 }
@@ -214,6 +223,7 @@ watch([showUpload, showTrash], () => { if (showUpload.value || showTrash.value) 
     </div>
 
     <Viewer v-if="viewerOpen" :list="viewerList" :index="viewerIndex" :origin="viewerOrigin"
+            :total="viewerTotal" :load-more="viewerLoadMore"
             @close="onViewerClosed" @deleted="onViewerDeleted" />
     <UploadPanel v-if="showUpload" @close="showUpload = false" />
     <TrashPanel v-if="showTrash" @close="showTrash = false" />

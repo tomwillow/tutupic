@@ -291,3 +291,96 @@ export function estimateEtaMs(elapsedMs: number, done: number, total: number): n
   if (done <= 0 || total <= done || elapsedMs <= 0) return 0
   return Math.round((elapsedMs / done) * (total - done))
 }
+
+// === 本轮需求/缺陷修复用纯函数 ===
+
+/**
+ * 面包屑分隔符：crumbs 首项是根 '/'（本身就带斜杠），其后第一段不应再加 '/'
+ * （否则渲染成 '//未整理'）。从第 2 段（i>=2）起才需要分隔符。
+ */
+export function crumbSeparatorAt(i: number): boolean {
+  return i >= 2
+}
+
+/**
+ * 三图轨道每一格要加载的图片尺寸层级（数值即 ?size= 参数；0 表示原图）。
+ * - prev/next：只需 320 打底 + 1024 覆盖，绝不加载原图（几 MB 太重，且是闪现帮凶）。
+ * - current video：只有 1024 预览。
+ * - current image/cr2：默认 320+1024；当舞台短边 > 1024（预览不够清晰）或已放大(scale>1)才追加原图。
+ * stageMin = min(stageW, stageH)，按 Q11=a 用短边判定。
+ */
+export type SlideRole = 'current' | 'prev' | 'next'
+export function slideSourceTiers(role: SlideRole, mediaType: string, stageMin: number, scale: number): number[] {
+  if (role !== 'current') return [320, 1024]
+  if (mediaType === 'video') return [1024]
+  return (stageMin > 1024 || scale > 1) ? [320, 1024, 0] : [320, 1024]
+}
+
+/** 播放器页码：显示总数 total，而非已加载数。 */
+export function formatPageLabel(index: number, total: number): string {
+  return `${index + 1}/${total}`
+}
+
+/**
+ * 是否触发预加载下一页：距已加载末尾不足 2 张（idx >= loaded-2）、仍有更多、且空闲。
+ */
+export function shouldPrefetchMore(idx: number, loaded: number, total: number, loading: boolean): boolean {
+  return !loading && loaded < total && idx >= loaded - 2
+}
+
+/** 秒级时间戳 → 本地 'YYYY-MM-DD HH:mm'；非正数/非法值返回占位符 '—'。 */
+export function formatLocalTime(unixSec: number): string {
+  if (!unixSec || unixSec <= 0) return '—'
+  const d = new Date(unixSec * 1000)
+  if (Number.isNaN(d.getTime())) return '—'
+  const p = (n: number) => String(n).padStart(2, '0')
+  return `${d.getFullYear()}-${p(d.getMonth() + 1)}-${p(d.getDate())} ${p(d.getHours())}:${p(d.getMinutes())}`
+}
+
+export interface DetailField { label: string; value: string }
+
+/**
+ * 详情页分组：文件属性（路径/类型/尺寸/大小/拍摄时间/修改时间）+ EXIF 属性（全部键值）。
+ * sha256 不展示（过长且用户无感）。
+ */
+export function detailSections(detail: any): { file: DetailField[]; exif: DetailField[] } {
+  if (!detail) return { file: [], exif: [] }
+  const mt: Record<string, string> = { image: '图片', video: '视频', cr2: 'RAW (CR2)' }
+  const file: DetailField[] = [
+    { label: '路径', value: detail.path ?? '' },
+    { label: '类型', value: mt[detail.media_type] ?? detail.media_type ?? '—' },
+    { label: '尺寸', value: detail.width && detail.height ? `${detail.width}×${detail.height}` : '—' },
+    { label: '大小', value: detail.size ? `${(detail.size / 1024 / 1024).toFixed(2)} MB` : '—' },
+    { label: '拍摄时间', value: formatLocalTime(detail.taken_at) },
+    { label: '修改时间', value: formatLocalTime(detail.mtime) },
+  ]
+  const exif: DetailField[] = detail.exif
+    ? Object.entries(detail.exif).map(([k, v]) => ({ label: k, value: String(v) }))
+    : []
+  return { file, exif }
+}
+
+/**
+ * 目录导航后的滚动位置决策（Q4=b / Q8）。
+ * - 下钻（to 是 from 的子孙）：记录离开前 scrollTop 到 memo[from]，返回 top=0。
+ * - 上溯（from 是 to 的子孙 / 跨级）：恢复到 memo[to]（没记录过则 0），memo 不变。
+ * - 无关目录（兄弟）：归零，memo 不变。
+ * 路径统一去掉首尾 '/' 后比较，memo 的键沿用传入的原始字符串。
+ */
+export function scrollTopForNavigate(
+  from: string, to: string, memo: Record<string, number>, currentTop: number
+): { top: number; memo: Record<string, number> } {
+  const norm = (p: string) => p.replace(/^\/+|\/+$/g, '')
+  const f = norm(from)
+  const t = norm(to)
+  // 下钻：to 以 from 为前缀（且更长）
+  if (f !== t && t.startsWith(f + '/')) {
+    return { top: 0, memo: { ...memo, [from]: currentTop } }
+  }
+  // 上溯：from 以 to 为前缀（含跨级），或回到根（to=''）
+  if (f !== t && (f.startsWith(t + '/') || t === '')) {
+    return { top: memo[to] ?? 0, memo }
+  }
+  // 无关 / 同目录
+  return { top: 0, memo }
+}

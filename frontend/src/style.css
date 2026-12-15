@@ -64,9 +64,9 @@ input, select { font: inherit; border: 1px solid var(--border); border-radius: 8
 /* 文件视图 */
 .fv-topbar { display: flex; gap: 8px; align-items: center; margin-bottom: 12px; }
 /* 全路径面包屑：横向滚动，隐藏滚动条，允许拖动 */
-.fv-crumbs { display: flex; align-items: center; gap: 2px; flex: 1; min-width: 0; overflow-x: auto; white-space: nowrap; scrollbar-width: none; }
+.fv-crumbs { display: flex; align-items: center; gap: 1px; flex: 1; min-width: 0; overflow-x: auto; white-space: nowrap; scrollbar-width: none; }
 .fv-crumbs::-webkit-scrollbar { display: none; }
-.fv-crumb { border: 0; background: transparent; padding: 4px 6px; color: var(--accent); font-size: 14px; flex: none; }
+.fv-crumb { border: 0; background: transparent; padding: 4px 3px; color: var(--accent); font-size: 14px; flex: none; }
 .fv-crumb.current { color: var(--text); font-weight: 600; cursor: default; }
 .fv-crumb-sep { color: var(--muted); font-size: 13px; flex: none; }
 .fv-select-btn { flex: none; }
@@ -200,6 +200,7 @@ input, select { font: inherit; border: 1px solid var(--border); border-radius: 8
 .viewer.immersive { background: var(--dark-bg); }
 .notice { position: absolute; top: 56px; left: 50%; transform: translateX(-50%); background: rgba(0,0,0,.75); color: #fff; padding: 8px 16px; border-radius: 20px; font-size: 13px; z-index: 3; }
 .notice.error { background: #c0392b; cursor: pointer; }
+.notice.bottom { top: auto; bottom: 64px; }
 .vtop, .vbottom { display: flex; align-items: center; gap: 10px; padding: 10px 14px; z-index: 2; min-height: 52px; }
 .viewer.immersive .vtop, .viewer.immersive .vbottom { opacity: 0; transition: opacity .2s; pointer-events: none; }
 .viewer.immersive .vtop:focus-within, .viewer.immersive .vbottom:focus-within { opacity: 1; pointer-events: auto; }
@@ -211,6 +212,11 @@ input, select { font: inherit; border: 1px solid var(--border); border-radius: 8
 .track { display: flex; width: 100%; height: 100%; will-change: transform; }
 .slide { flex: 0 0 100%; width: 100%; height: 100%; display: grid; place-items: center; overflow: hidden; }
 .slide img { max-width: 100%; max-height: 100%; object-fit: contain; will-change: transform; }
+/* 分级图层：320 打底 + 1024/原图覆盖，未加载完成的层透明叠在底层之上不遮挡。
+   各层铺满 slide，靠 object-fit:contain 居中，保证不同清晰度切换不错位。 */
+.slide { position: relative; }
+.slide img.layer { position: absolute; inset: 0; width: 100%; height: 100%; }
+.slide img.layer.hidden { opacity: 0; }
 .slide.current img { transition: transform .12s ease-out; }
 .slide video { max-width: 100%; max-height: 100%; }
 .viewer.immersive .stage { background: var(--dark-bg); }
@@ -218,8 +224,14 @@ input, select { font: inherit; border: 1px solid var(--border); border-radius: 8
 .nav.left { left: 8px; }
 .nav.right { right: 8px; }
 .info-panel { position: absolute; inset: 0; background: rgba(0,0,0,.4); z-index: 5; display: grid; place-items: center; }
-.info-card { background: var(--surface); border-radius: 14px; padding: 20px; width: min(420px, 92vw); max-height: 80vh; overflow-y: auto; }
-.info-card h3 { margin-top: 0; }
+.info-card { background: var(--surface); border-radius: 14px; padding: 20px; width: min(420px, 92vw); max-height: 80vh; display: flex; flex-direction: column; overflow: hidden; }
+.info-head { flex: none; padding-bottom: 10px; border-bottom: 1px solid var(--border); }
+.info-head h3 { margin: 0; }
+.info-body { flex: 1; min-height: 0; overflow-y: auto; padding-top: 4px; padding-right: 6px; scrollbar-gutter: stable; }
+.info-body::-webkit-scrollbar { width: 8px; }
+.info-body::-webkit-scrollbar-thumb { background: var(--border); border-radius: 4px; }
+.info-foot { flex: none; display: flex; justify-content: flex-end; padding-top: 12px; border-top: 1px solid var(--border); }
+.info-card h4 { margin: 14px 0 6px; font-size: 13px; color: var(--muted); border-bottom: 1px solid var(--border); padding-bottom: 4px; }
 .info-card .path { font-size: 12px; color: var(--muted); word-break: break-all; }
 .info-card p { font-size: 13px; margin: 6px 0; }
 

@@ -13,7 +13,7 @@ import RenameDialog from './RenameDialog.vue'
 
 const props = defineProps<{ highlight: string; category: string }>()
 const emit = defineEmits<{
-  open: [list: Asset[], index: number, origin: 'photo']
+  open: [list: Asset[], index: number, origin: 'photo', total: number]
   'category-change': [c: string]
   'selection-change': [s: { selectMode: boolean; count: number; total: number }]
   freeze: [v: boolean]
@@ -117,7 +117,15 @@ function loadMore() {
 function openAt(a: Asset) {
   if (consumePress()) return // 长按补发的 click 吞掉
   if (selectMode.value) { toggle(a.path); return }
-  emit('open', items.value, items.value.findIndex(x => x.id === a.id), 'photo')
+  emit('open', items.value, items.value.findIndex(x => x.id === a.id), 'photo', total.value)
+}
+
+/**
+ * 查看器触底加载下一页（Q9）：把新一页追加进同一 items 数组（viewerList 与本数组同引用，
+ * 追加会就地反映到查看器 props.list）。返回 Promise 供查看器处理 loading/error。
+ */
+async function loadMoreForViewer(): Promise<void> {
+  await load(false)
 }
 
 /** 顶部「全选」按钮：委托批量加载状态机。 */
@@ -188,7 +196,7 @@ function onRenameDone(r: { oldPath: string; newPath: string; isDir: boolean }) {
   setSelection([r.newPath])
 }
 
-defineExpose({ openMove, doDelete, openRename, removePaths })
+defineExpose({ openMove, doDelete, openRename, removePaths, loadMoreForViewer })
 
 // 高亮定位：查看器返回后滚动到当前图片
 watch(() => props.highlight, async (p) => {
