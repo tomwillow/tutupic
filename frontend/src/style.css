@@ -66,7 +66,7 @@ input, select { font: inherit; border: 1px solid var(--border); border-radius: 8
 /* 全路径面包屑：横向滚动，隐藏滚动条，允许拖动 */
 .fv-crumbs { display: flex; align-items: center; gap: 1px; flex: 1; min-width: 0; overflow-x: auto; white-space: nowrap; scrollbar-width: none; }
 .fv-crumbs::-webkit-scrollbar { display: none; }
-.fv-crumb { border: 0; background: transparent; padding: 4px 3px; color: var(--accent); font-size: 14px; flex: none; }
+.fv-crumbs .fv-crumb { border: 0; background: transparent; padding: 4px 3px; margin: 0; color: var(--accent); font-size: 14px; flex: none; }
 .fv-crumb.current { color: var(--text); font-weight: 600; cursor: default; }
 .fv-crumb-sep { color: var(--muted); font-size: 13px; flex: none; }
 .fv-select-btn { flex: none; }
