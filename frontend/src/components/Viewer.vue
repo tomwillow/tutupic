@@ -7,8 +7,8 @@ import {
 } from '../logic'
 import { deleteSelected } from '../composables/useAssetActions'
 import {
-  canEdit, applyEditOp, editCssMatrix, hasPendingEdit, editOpToServerOp,
-  type EditTransform, type EditOp,
+  canEdit, applyEditState, editTransformCss, hasPendingEdit, normalizeEditState,
+  IDENTITY_EDIT, type EditState, type EditOp,
 } from '../edit'
 
 const props = defineProps<{
@@ -174,34 +174,46 @@ async function onDelete() {
 
 // === 图片编辑：无损旋转/翻转（jpegtran DCT 域），即时预览 + 完成才落盘 ===
 const editing = ref(false)
-const editTransform = ref<EditTransform>('none')
+const editState = ref<EditState>({ ...IDENTITY_EDIT })
 const editSaving = ref(false)
 const editError = ref(false)
 const editBlock = ref<'' | 'plain' | 'dirty'>('') // 滑动拦截弹窗类型
+const editFlipInstant = ref(false) // 翻转瞬间关 transition（避免 scale 经过 0 压扁动画）
 const canEditCurrent = computed(() => canEdit(current.value?.path || '', current.value?.media_type || 'image'))
-// 编辑预览的 CSS transform：叠加在缩放/平移之上
-const editMatrix = computed(() => editCssMatrix(editTransform.value))
-const editDirty = computed(() => hasPendingEdit(editTransform.value))
+// 编辑预览的 CSS transform：固定 rotate + scaleX + scaleY 结构，保证角度数值插值方向正确
+const editCss = computed(() => editTransformCss(editState.value))
+const editDirty = computed(() => hasPendingEdit(editState.value))
 
 function openEdit() {
   if (!canEditCurrent.value) return
   editing.value = true
-  editTransform.value = 'none'
+  editState.value = { ...IDENTITY_EDIT }
   editError.value = false
   editBlock.value = ''
+  editFlipInstant.value = false
   // 编辑态复位视图，避免缩放/平移干扰预览
   resetView()
 }
 function closeEdit() {
   editing.value = false
-  editTransform.value = 'none'
+  editState.value = { ...IDENTITY_EDIT }
   editError.value = false
   editBlock.value = ''
+  editFlipInstant.value = false
 }
 function cancelEdit() { closeEdit() }
 
 function onEditOp(op: EditOp) {
-  editTransform.value = applyEditOp(editTransform.value, op)
+  if (op === 'flipH' || op === 'flipV') {
+    // Q3=a：翻转瞬间切换，无压扁动画。关 transition → 改状态 → 下一帧恢复 transition。
+    editFlipInstant.value = true
+    editState.value = applyEditState(editState.value, op)
+    nextTick(() => nextTick(() => { editFlipInstant.value = false }))
+  } else {
+    // 旋转（含 180°，deg 累加基于当前角度）与 reset（deg 动画归零）：保留 transition。
+    editFlipInstant.value = false
+    editState.value = applyEditState(editState.value, op)
+  }
 }
 
 // 完成编辑：把累积变换作为单个 D4 op 提交后端（原子写 + 缩略图重生成）。
@@ -211,7 +223,7 @@ async function saveEdit() {
   editSaving.value = true
   editError.value = false
   try {
-    const op = editOpToServerOp(editTransform.value)
+    const op = normalizeEditState(editState.value)
     const res = await api.edit(current.value.path, op)
     // 用后端回传的新尺寸刷新当前资产（供详情页/播放器使用）
     if (current.value) {
@@ -473,9 +485,9 @@ onUnmounted(() => {
         <div class="slide current">
           <template v-if="!isVideo">
             <img v-for="t in currentTiers" :key="`${current.path}#${t}#${originalReqKey}`" class="layer"
-                 :class="[{ hidden: !tierVisible(current, currentTiers, t) }, { editing }]"
+                 :class="[{ hidden: !tierVisible(current, currentTiers, t) }, { editing }, { 'flip-instant': editFlipInstant }]"
                  :src="tierSrc(current, t)" :alt="current?.path" draggable="false"
-                 :style="{ transform: editing ? editMatrix : `translate(${tx}px, ${ty}px) scale(${scale})` }"
+                 :style="{ transform: editing ? editCss : `translate(${tx}px, ${ty}px) scale(${scale})` }"
                  @load="onTierImgLoad(current, t)" @error="onTierImgError(current, t)" />
           </template>
           <video v-else :key="current.path" :src="videoUrl(current?.path || '')" controls autoplay playsinline></video>
@@ -515,11 +527,11 @@ onUnmounted(() => {
         </button>
         <button class="edit-op" :disabled="!canEditCurrent" @click="onEditOp('flipH')" title="水平翻转">
           <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M12 3v18"/><path d="m8 7-4 5 4 5"/><path d="m16 7 4 5-4 5"/></svg>
-          <span>水平翻转</span>
+          <span>水平<br>翻转</span>
         </button>
         <button class="edit-op" :disabled="!canEditCurrent" @click="onEditOp('flipV')" title="垂直翻转">
           <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M3 12h18"/><path d="m7 8 5-4 5 4"/><path d="m7 16 5 4 5-4"/></svg>
-          <span>垂直翻转</span>
+          <span>垂直<br>翻转</span>
         </button>
         <button class="edit-op" :disabled="!canEditCurrent" @click="onEditOp('reset')" title="重置">
           <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M3 12a9 9 0 1 0 9-9 9.75 9.75 0 0 0-6.74 2.74L3 8"/><path d="M3 3v5h5"/></svg>

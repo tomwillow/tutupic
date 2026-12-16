@@ -1,11 +1,22 @@
-// 图片无损编辑的纯逻辑：D4 变换群（与后端 edit.go 同构）+ 可编辑判定。
-// 变换以 2x2 矩阵 [a,b,c,d]（表示 [[a,b],[c,d]]）表示，元素取自 {0,±1}。
+// 图片无损编辑的纯逻辑。
+// 编辑态用「连续累积角度 + 翻转布尔」表示，保证 CSS 旋转动画方向正确：
+//   - rotate 角度按数值插值（左转两次 = -90 → -180，而不是被 matrix 分解走反向 270°）
+//   - 180° 直接 deg += 180，天然基于当前角度
+// 提交后端时再归一化成 8 种 D4 op（后端 jpegtran 同构）。
 
 export type EditTransform =
   | 'none' | 'rot90' | 'rot180' | 'rot270'
   | 'flipH' | 'flipV' | 'transpose' | 'transverse'
 
 export type EditOp = 'rot90' | 'rot180' | 'rot270' | 'flipH' | 'flipV' | 'reset'
+
+// 连续编辑状态：deg 可无限累积（90 的倍数，可正可负），不取模。
+export interface EditState {
+  deg: number
+  flipH: boolean
+  flipV: boolean
+}
+export const IDENTITY_EDIT: EditState = { deg: 0, flipH: false, flipV: false }
 
 type Mat = [number, number, number, number]
 
@@ -43,26 +54,41 @@ export function canEdit(path: string, mediaType: string): boolean {
   return ext === 'jpg' || ext === 'jpeg'
 }
 
-// applyEditOp 在当前累积变换上施加一个用户操作（reset 回到 none）。
-export function applyEditOp(current: EditTransform, op: EditOp): EditTransform {
-  if (op === 'reset') return 'none'
-  return matName(matMul(ELEMENTS[current], ELEMENTS[op]))
+// applyEditState 在当前连续状态上施加一个用户操作。
+// 旋转累加角度（连续，不取模）；翻转切换布尔；reset 回 identity。
+export function applyEditState(s: EditState, op: EditOp): EditState {
+  switch (op) {
+    case 'rot90': return { ...s, deg: s.deg + 90 }
+    case 'rot270': return { ...s, deg: s.deg - 90 } // 左转 = 逆时针 = -90
+    case 'rot180': return { ...s, deg: s.deg + 180 }
+    case 'flipH': return { ...s, flipH: !s.flipH }
+    case 'flipV': return { ...s, flipV: !s.flipV }
+    case 'reset': return { ...IDENTITY_EDIT }
+  }
 }
 
-// hasPendingEdit 是否有未保存改动（none 视为无）。
-export function hasPendingEdit(t: EditTransform): boolean {
-  return t !== 'none'
+// editTransformCss 生成固定结构的 CSS transform。
+// 结构固定（rotate + scaleX + scaleY）→ 浏览器对 rotate 做角度数值插值，方向正确；
+// 翻转时组件临时关闭 transition，scale 瞬间切换（无压扁动画）。
+export function editTransformCss(s: EditState): string {
+  return `rotate(${s.deg}deg) scaleX(${s.flipH ? -1 : 1}) scaleY(${s.flipV ? -1 : 1})`
 }
 
-// editCssMatrix 把变换转成 CSS matrix() 字符串。
-// 内部矩阵 [a,b,c,d] = [[a,b],[c,d]]；CSS matrix(a,b,c,d,e,f) = [[a,c],[b,d]] + 平移。
-// 故映射为 matrix(a, c, b, d, 0, 0)。
-export function editCssMatrix(t: EditTransform): string {
-  const [a, b, c, d] = ELEMENTS[t]
-  return `matrix(${a}, ${c}, ${b}, ${d}, 0, 0)`
+// normalizeEditState 把连续状态归一化为单个 D4 op 提交后端（8 种之一）。
+// 合成矩阵 M = Rotate(deg) · ScaleY(flipV) · ScaleX(flipH)（CSS transform 从右到左作用）。
+export function normalizeEditState(s: EditState): EditTransform {
+  const norm = ((s.deg % 360) + 360) % 360 // 0 / 90 / 180 / 270（deg 均为 90 的倍数）
+  const rad = (norm * Math.PI) / 180
+  const cos = Math.round(Math.cos(rad))
+  const sin = Math.round(Math.sin(rad))
+  const rot: Mat = [cos, -sin, sin, cos] // CSS rotate → [[cos,-sin],[sin,cos]]
+  const sx: Mat = [s.flipH ? -1 : 1, 0, 0, 1]
+  const sy: Mat = [1, 0, 0, s.flipV ? -1 : 1]
+  // M = rot · sy · sx
+  return matName(matMul(matMul(sx, sy), rot))
 }
 
-// editOpToServerOp 前端变换 → 后端 op（8 种同构，原样返回）。
-export function editOpToServerOp(t: EditTransform): EditTransform {
-  return t
+// hasPendingEdit 归一化后非 none 才算未保存改动（整圈回原位视为无改动）。
+export function hasPendingEdit(s: EditState): boolean {
+  return normalizeEditState(s) !== 'none'
 }

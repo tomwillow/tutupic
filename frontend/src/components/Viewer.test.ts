@@ -81,15 +81,44 @@ describe('Viewer 组件：编辑栏', () => {
     expect(w.find('.edit-actions .edit-cancel').exists()).toBe(true)
   })
 
-  it('即时预览：点左转后 current 图套用 edit matrix，完成前不落盘', async () => {
+  it('即时预览：点左转后 current 图套用 rotate(-90deg)，完成前不落盘', async () => {
     const w = mk([asset(0), asset(1), asset(2)], 1, 100)
     await editBtnOf(w)!.trigger('click')
     const left = w.findAll('.edit-op').find((b: any) => b.text().includes('左转'))!
     await left.trigger('click')
     const cur = w.find('.slide.current img')
     expect(cur.classes()).toContain('editing')
-    expect(cur.attributes('style')).toContain('matrix(')
+    expect(cur.attributes('style')).toContain('rotate(-90deg)')
     expect((api.edit as any).mock.calls.length).toBe(0)
+  })
+
+  it('连续左转两次：角度累积到 -180（动画方向连续，不再反向 270°）', async () => {
+    const w = mk([asset(0), asset(1), asset(2)], 1, 100)
+    await editBtnOf(w)!.trigger('click')
+    const left = w.findAll('.edit-op').find((b: any) => b.text().includes('左转'))!
+    await left.trigger('click')
+    await left.trigger('click')
+    expect(w.find('.slide.current img').attributes('style')).toContain('rotate(-180deg)')
+  })
+
+  it('180° 基于当前角度累加：左转90后再180 → rotate(90deg)', async () => {
+    const w = mk([asset(0), asset(1), asset(2)], 1, 100)
+    await editBtnOf(w)!.trigger('click')
+    const left = w.findAll('.edit-op').find((b: any) => b.text().includes('左转'))!
+    const half = w.findAll('.edit-op').find((b: any) => b.text().includes('180'))!
+    await left.trigger('click')
+    await half.trigger('click')
+    expect(w.find('.slide.current img').attributes('style')).toContain('rotate(90deg)')
+  })
+
+  it('翻转：瞬间关过渡（flip-instant），一次翻转后 rotate 不变、scaleX 取反', async () => {
+    const w = mk([asset(0), asset(1), asset(2)], 1, 100)
+    await editBtnOf(w)!.trigger('click')
+    const flipH = w.findAll('.edit-op').find((b: any) => b.text().includes('水平'))!
+    await flipH.trigger('click')
+    const cur = w.find('.slide.current img')
+    expect(cur.classes()).toContain('flip-instant')
+    expect(cur.attributes('style')).toContain('scaleX(-1)')
   })
 
   it('完成 → 提交累积变换', async () => {
