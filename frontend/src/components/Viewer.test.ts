@@ -4,7 +4,7 @@ import { mount } from '@vue/test-utils'
 import Viewer from './Viewer.vue'
 
 vi.mock('../api', () => ({
-  api: { detail: vi.fn() },
+  api: { detail: vi.fn(), edit: vi.fn() },
   originalUrl: (p: string) => `/api/original?path=${encodeURIComponent(p)}`,
   videoUrl: (p: string) => `/api/video?path=${encodeURIComponent(p)}`,
   previewUrl: (p: string) => `/api/thumb?path=${encodeURIComponent(p)}&size=1024`,
@@ -58,5 +58,74 @@ describe('Viewer 组件：序号/详情/图层', () => {
     expect(text).toContain('修改时间')
     expect(text).not.toContain('deadbeefcafebabe') // sha256 不显示
     expect(text).toMatch(/\d{4}-\d{2}-\d{2} \d{2}:\d{2}/) // 本地化时间
+  })
+})
+
+describe('Viewer 组件：编辑栏', () => {
+  const editBtnOf = (w: any) => w.findAll('.vbottom .vbtn').find((b: any) => b.text() === '编辑')
+
+  it('JPEG 显示编辑按钮并可打开编辑栏；非 JPEG 编辑按钮置灰', () => {
+    const w = mk([asset(0), asset(1), asset(2)], 1, 100)
+    expect(editBtnOf(w)?.attributes('disabled')).toBeUndefined()
+    const w2 = mk([asset(0), { ...asset(1), path: 'p2.png' }, asset(2)], 1, 100)
+    expect(editBtnOf(w2)?.attributes('disabled')).toBeDefined()
+  })
+
+  it('点编辑 → 编辑栏替换下边栏，含 6 个操作按钮 + 完成/取消横排', async () => {
+    const w = mk([asset(0), asset(1), asset(2)], 1, 100)
+    await editBtnOf(w)!.trigger('click')
+    expect(w.find('.vbottom').exists()).toBe(false)
+    expect(w.find('.editbar').exists()).toBe(true)
+    expect(w.findAll('.edit-op').length).toBe(6)
+    expect(w.find('.edit-actions .edit-done').exists()).toBe(true)
+    expect(w.find('.edit-actions .edit-cancel').exists()).toBe(true)
+  })
+
+  it('即时预览：点左转后 current 图套用 edit matrix，完成前不落盘', async () => {
+    const w = mk([asset(0), asset(1), asset(2)], 1, 100)
+    await editBtnOf(w)!.trigger('click')
+    const left = w.findAll('.edit-op').find((b: any) => b.text().includes('左转'))!
+    await left.trigger('click')
+    const cur = w.find('.slide.current img')
+    expect(cur.classes()).toContain('editing')
+    expect(cur.attributes('style')).toContain('matrix(')
+    expect((api.edit as any).mock.calls.length).toBe(0)
+  })
+
+  it('完成 → 提交累积变换', async () => {
+    ;(api.edit as any).mockResolvedValue({ ok: true, op: 'rot90', width: 4000, height: 6000, taken_at: 0 })
+    const w = mk([asset(0), asset(1), asset(2)], 1, 100)
+    await editBtnOf(w)!.trigger('click')
+    const right = w.findAll('.edit-op').find((b: any) => b.text().includes('右转'))!
+    await right.trigger('click')
+    await w.find('.edit-done').trigger('click')
+    await new Promise(r => setTimeout(r, 0))
+    expect((api.edit as any).mock.calls.length).toBe(1)
+    expect((api.edit as any).mock.calls[0][1]).toBe('rot90')
+  })
+
+  it('保存失败显示重试条且不退出编辑态', async () => {
+    ;(api.edit as any).mockRejectedValueOnce(new Error('boom'))
+    const w = mk([asset(0), asset(1), asset(2)], 1, 100)
+    await editBtnOf(w)!.trigger('click')
+    const right = w.findAll('.edit-op').find((b: any) => b.text().includes('右转'))!
+    await right.trigger('click')
+    await w.find('.edit-done').trigger('click')
+    await new Promise(r => setTimeout(r, 0))
+    expect(w.find('.notice.bottom.error').text()).toContain('保存失败')
+    expect(w.find('.editbar').exists()).toBe(true)
+  })
+
+  it('编辑态滑动 → 拦截弹窗（无暂存：继续编辑/退出编辑）', async () => {
+    const w = mk([asset(0), asset(1), asset(2)], 1, 100)
+    await editBtnOf(w)!.trigger('click')
+    const stage = w.find('.stage')
+    const touch = (x: number, y: number) => ({ clientX: x, clientY: y })
+    await stage.trigger('touchstart', { touches: [touch(200, 200)] })
+    await stage.trigger('touchend', { changedTouches: [touch(100, 200)], touches: [] })
+    expect(w.find('.edit-block-card').exists()).toBe(true)
+    expect(w.find('.edit-block-card').text()).toContain('继续编辑')
+    expect(w.find('.edit-block-card').text()).toContain('退出编辑')
+    expect(w.find('.editbar').exists()).toBe(true)
   })
 })

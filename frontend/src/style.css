@@ -235,6 +235,30 @@ input, select { font: inherit; border: 1px solid var(--border); border-radius: 8
 .info-card .path { font-size: 12px; color: var(--muted); word-break: break-all; }
 .info-card p { font-size: 13px; margin: 6px 0; }
 
+/* 图片编辑栏：原地替换下边栏，z-index 与 .vbottom 同级（沉浸态也常显） */
+.editbar { display: flex; align-items: center; gap: 10px; padding: 8px 14px; z-index: 2; min-height: 56px; background: var(--surface); border-top: 1px solid var(--border); }
+.viewer.immersive .editbar { background: var(--dark-bg); }
+.edit-ops { display: flex; gap: 4px; flex: 1; min-width: 0; }
+.edit-op { flex: 1; min-width: 0; display: flex; flex-direction: column; align-items: center; gap: 3px; padding: 4px 2px; background: transparent; border: 0; color: inherit; }
+.viewer.immersive .edit-op { color: #fff; }
+.edit-op svg { width: 22px; height: 22px; }
+.edit-op span { font-size: 11px; white-space: nowrap; }
+.edit-op:disabled { opacity: .35; cursor: not-allowed; }
+.edit-actions { display: flex; gap: 6px; flex: none; border-left: 1px solid var(--border); padding-left: 10px; }
+.edit-done { background: var(--accent); color: #fff; border-color: var(--accent); padding: 6px 14px; white-space: nowrap; }
+.edit-done:disabled { opacity: .5; cursor: not-allowed; }
+.edit-cancel { padding: 6px 14px; white-space: nowrap; }
+.slide.current img.editing { transition: transform .12s ease-out; }
+
+/* 编辑态滑动拦截弹窗 */
+.edit-block-mask { position: absolute; inset: 0; background: rgba(0,0,0,.4); z-index: 8; display: grid; place-items: center; }
+.edit-block-card { background: var(--surface); border-radius: 14px; padding: 20px; width: min(360px, 90vw); box-shadow: 0 8px 30px rgba(0,0,0,.2); }
+.edit-block-card p { margin: 0 0 16px; font-size: 14px; }
+.edit-block-btns { display: flex; gap: 8px; }
+.edit-block-btns.three { gap: 6px; }
+.edit-block-btns button { flex: 1; padding: 8px 4px; font-size: 13px; }
+.edit-block-btns button.primary { background: var(--accent); color: #fff; border-color: var(--accent); }
+
 @media (max-width: 600px) {
   .main { padding: 0 8px 72px; }
   .timeline, .fileview, .placeholder { padding-top: 8px; }

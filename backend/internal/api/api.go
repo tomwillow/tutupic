@@ -50,6 +50,7 @@ func (s *Server) Router() *gin.Engine {
 	r.POST("/api/move/scan", s.moveScan)
 	r.POST("/api/move/execute", s.moveExecute)
 	r.POST("/api/rename", s.renameAsset)
+	r.POST("/api/edit", s.rotateImage)
 	r.POST("/api/affect-count", s.affectCount)
 	r.POST("/api/delete", s.deleteAssets)
 	r.POST("/api/trash/restore", s.restoreAssets)

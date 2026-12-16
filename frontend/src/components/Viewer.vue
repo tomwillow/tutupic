@@ -6,6 +6,10 @@ import {
   slideSourceTiers, formatPageLabel, shouldPrefetchMore, detailSections, type SlideRole,
 } from '../logic'
 import { deleteSelected } from '../composables/useAssetActions'
+import {
+  canEdit, applyEditOp, editCssMatrix, hasPendingEdit, editOpToServerOp,
+  type EditTransform, type EditOp,
+} from '../edit'
 
 const props = defineProps<{
   list: Asset[]
@@ -137,6 +141,8 @@ function retryMore() {
 }
 
 function close() {
+  if (editBlock.value) { editBlock.value = ''; return }
+  if (editing.value) { interceptEditNavigation(); return }
   if (scale.value > 1) { resetView(); return }
   emit('close', current.value?.path || '')
 }
@@ -165,6 +171,85 @@ async function onDelete() {
     deleting.value = false
   }
 }
+
+// === 图片编辑：无损旋转/翻转（jpegtran DCT 域），即时预览 + 完成才落盘 ===
+const editing = ref(false)
+const editTransform = ref<EditTransform>('none')
+const editSaving = ref(false)
+const editError = ref(false)
+const editBlock = ref<'' | 'plain' | 'dirty'>('') // 滑动拦截弹窗类型
+const canEditCurrent = computed(() => canEdit(current.value?.path || '', current.value?.media_type || 'image'))
+// 编辑预览的 CSS transform：叠加在缩放/平移之上
+const editMatrix = computed(() => editCssMatrix(editTransform.value))
+const editDirty = computed(() => hasPendingEdit(editTransform.value))
+
+function openEdit() {
+  if (!canEditCurrent.value) return
+  editing.value = true
+  editTransform.value = 'none'
+  editError.value = false
+  editBlock.value = ''
+  // 编辑态复位视图，避免缩放/平移干扰预览
+  resetView()
+}
+function closeEdit() {
+  editing.value = false
+  editTransform.value = 'none'
+  editError.value = false
+  editBlock.value = ''
+}
+function cancelEdit() { closeEdit() }
+
+function onEditOp(op: EditOp) {
+  editTransform.value = applyEditOp(editTransform.value, op)
+}
+
+// 完成编辑：把累积变换作为单个 D4 op 提交后端（原子写 + 缩略图重生成）。
+async function saveEdit() {
+  if (editSaving.value || !current.value) return
+  if (!editDirty.value) { closeEdit(); return }
+  editSaving.value = true
+  editError.value = false
+  try {
+    const op = editOpToServerOp(editTransform.value)
+    const res = await api.edit(current.value.path, op)
+    // 用后端回传的新尺寸刷新当前资产（供详情页/播放器使用）
+    if (current.value) {
+      current.value.width = res.width
+      current.value.height = res.height
+    }
+    // 让详情与图片重新加载（缩略图缓存指纹随 mtime 变化已失效）
+    originalReqKey.value++
+    loadedTiers.value = {}
+    await loadDetail()
+    closeEdit()
+  } catch (e) {
+    editError.value = true // 显示"保存失败·重试"条，不退出编辑态，不静默
+  } finally {
+    editSaving.value = false
+  }
+}
+function retryEdit() { editError.value = false; saveEdit() }
+
+// 编辑态下的切图/返回企图：归零滑动并弹窗询问。
+function interceptEditNavigation(): boolean {
+  if (!editing.value) return false
+  dragX.value = 0
+  dragging.value = false
+  editBlock.value = editDirty.value ? 'dirty' : 'plain'
+  return true
+}
+// 弹窗：继续编辑（留在当前图，丢弃本次滑动意图）
+function editBlockContinue() { editBlock.value = '' }
+// 弹窗：退出编辑（无暂存时）
+function editBlockExit() { closeEdit() }
+// 弹窗：保存并退出（有暂存时）
+async function editBlockSaveExit() {
+  editBlock.value = ''
+  await saveEdit()
+}
+// 弹窗：放弃并退出（有暂存时）
+function editBlockDiscard() { closeEdit() }
 
 // === 两阶段翻页：先动画到相邻图居中，再无过渡提交 idx（避免闪现） ===
 let settleTimer: number | null = null
@@ -199,6 +284,7 @@ function commitSettle() {
 }
 
 function go(delta: number) {
+  if (interceptEditNavigation()) return // 编辑态：归零并弹窗，不切图
   const width = stageW.value || (document.querySelector('.stage') as HTMLElement)?.clientWidth || 1
   const plan = settleSwipe(delta > 0 ? 'next' : 'prev', idx.value, props.list.length, width)
   dragging.value = false // 开过渡
@@ -214,9 +300,15 @@ function go(delta: number) {
 }
 
 function onKey(e: KeyboardEvent) {
-  if (e.key === 'ArrowLeft') go(-1)
-  else if (e.key === 'ArrowRight') go(1)
-  else if (e.key === 'Escape') close()
+  if (e.key === 'Escape') {
+    if (editBlock.value) { editBlock.value = ''; return }
+    if (editing.value) { interceptEditNavigation(); return }
+    close(); return
+  }
+  if (e.key === 'ArrowLeft' || e.key === 'ArrowRight') {
+    if (interceptEditNavigation()) return
+    go(e.key === 'ArrowLeft' ? -1 : 1)
+  }
 }
 
 // === 触摸：绑在 stage 上，按钮点击不会误触发 ===
@@ -229,6 +321,17 @@ const touchStart = ref<{ x: number; y: number; time: number } | null>(null)
 
 function onTouchStart(e: TouchEvent) {
   if (settleTimer !== null) commitSettle() // 上一次翻页动画未完成：先落地，避免状态错乱
+  // 编辑态：只记录起点用于识别滑动意图，绝不进入翻页拖动
+  if (editing.value) {
+    if (e.touches.length === 1) {
+      touchStart.value = { x: e.touches[0].clientX, y: e.touches[0].clientY, time: Date.now() }
+    } else {
+      touchStart.value = null
+    }
+    dragging.value = false
+    dragX.value = 0
+    return
+  }
   if (e.touches.length === 2) {
     pinchStart.value = { dist: dist(e.touches), scale: scale.value }
     touchStart.value = null
@@ -282,7 +385,12 @@ function onTouchEnd(e: TouchEvent) {
     const dy = e.changedTouches[0].clientY - start.y
     const dt = Date.now() - start.time
     const swipe = resolveSwipe(dx, dy, scale.value, Math.min(50, stageW.value * 0.15))
-    if (swipe !== 'none') {
+    if (editing.value) {
+      // 编辑态：滑动→归零并弹窗；点按→切沉浸（编辑栏始终显示，不受影响）
+      if (swipe !== 'none') interceptEditNavigation()
+      else if (isTap(dx, dy, dt)) immersive.value = !immersive.value
+      swiped = true // 不触发下面的拖拽回弹（编辑态 dragX 恒为 0）
+    } else if (swipe !== 'none') {
       swiped = true
       go(swipe === 'next' ? 1 : -1) // 阶段一动画由 go() 接管 dragX/dragging
     } else if (isTap(dx, dy, dt)) {
@@ -365,9 +473,9 @@ onUnmounted(() => {
         <div class="slide current">
           <template v-if="!isVideo">
             <img v-for="t in currentTiers" :key="`${current.path}#${t}#${originalReqKey}`" class="layer"
-                 :class="{ hidden: !tierVisible(current, currentTiers, t) }"
+                 :class="[{ hidden: !tierVisible(current, currentTiers, t) }, { editing }]"
                  :src="tierSrc(current, t)" :alt="current?.path" draggable="false"
-                 :style="{ transform: `translate(${tx}px, ${ty}px) scale(${scale})` }"
+                 :style="{ transform: editing ? editMatrix : `translate(${tx}px, ${ty}px) scale(${scale})` }"
                  @load="onTierImgLoad(current, t)" @error="onTierImgError(current, t)" />
           </template>
           <video v-else :key="current.path" :src="videoUrl(current?.path || '')" controls autoplay playsinline></video>
@@ -388,9 +496,68 @@ onUnmounted(() => {
     <div v-if="originalLoading" class="notice bottom">正在加载原图…</div>
     <div v-if="moreError" class="notice bottom error" @click="retryMore">加载下一页失败 · 点击重试</div>
 
-    <div class="vbottom">
+    <div v-if="editError" class="notice bottom error" @click="retryEdit">保存失败 · 点击重试</div>
+
+    <!-- 编辑态：编辑栏原地替换下边栏 -->
+    <div v-if="editing" class="editbar">
+      <div class="edit-ops">
+        <button class="edit-op" :disabled="!canEditCurrent" @click="onEditOp('rot270')" title="向左旋转90°">
+          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M3 12a9 9 0 1 0 9-9 9.75 9.75 0 0 0-6.74 2.74L3 8"/><path d="M3 3v5h5"/></svg>
+          <span>左转</span>
+        </button>
+        <button class="edit-op" :disabled="!canEditCurrent" @click="onEditOp('rot90')" title="向右旋转90°">
+          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M21 12a9 9 0 1 1-9-9 9.75 9.75 0 0 1 6.74 2.74L21 8"/><path d="M21 3v5h5"/></svg>
+          <span>右转</span>
+        </button>
+        <button class="edit-op" :disabled="!canEditCurrent" @click="onEditOp('rot180')" title="旋转180°">
+          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M20 7a8 8 0 0 0-14-2L4 7"/><path d="M4 3v4h4"/><path d="M4 17a8 8 0 0 0 14 2l2-2"/><path d="M20 21v-4h-4"/></svg>
+          <span>180°</span>
+        </button>
+        <button class="edit-op" :disabled="!canEditCurrent" @click="onEditOp('flipH')" title="水平翻转">
+          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M12 3v18"/><path d="m8 7-4 5 4 5"/><path d="m16 7 4 5-4 5"/></svg>
+          <span>水平翻转</span>
+        </button>
+        <button class="edit-op" :disabled="!canEditCurrent" @click="onEditOp('flipV')" title="垂直翻转">
+          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M3 12h18"/><path d="m7 8 5-4 5 4"/><path d="m7 16 5 4 5-4"/></svg>
+          <span>垂直翻转</span>
+        </button>
+        <button class="edit-op" :disabled="!canEditCurrent" @click="onEditOp('reset')" title="重置">
+          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M3 12a9 9 0 1 0 9-9 9.75 9.75 0 0 0-6.74 2.74L3 8"/><path d="M3 3v5h5"/></svg>
+          <span>重置</span>
+        </button>
+      </div>
+      <div class="edit-actions">
+        <button class="edit-done" :disabled="editSaving || !editDirty" @click="saveEdit">{{ editSaving ? '保存中…' : '完成' }}</button>
+        <button class="edit-cancel" :disabled="editSaving" @click="cancelEdit">取消</button>
+      </div>
+    </div>
+
+    <!-- 普通态下边栏 -->
+    <div v-else class="vbottom">
       <button class="vbtn" :disabled="deleting" @click="onDelete">{{ deleting ? '删除中…' : '删除' }}</button>
+      <button class="vbtn" :disabled="!canEditCurrent" :title="canEditCurrent ? '编辑图片' : '该格式暂不支持旋转'" @click="openEdit">编辑</button>
       <button class="vbtn" @click="infoOpen = !infoOpen">更多</button>
+    </div>
+
+    <!-- 编辑态滑动拦截弹窗 -->
+    <div v-if="editBlock" class="edit-block-mask" @click.self="editBlockContinue">
+      <div class="edit-block-card">
+        <template v-if="editBlock === 'plain'">
+          <p>滑动会退出编辑状态，是否继续？</p>
+          <div class="edit-block-btns">
+            <button @click="editBlockContinue">继续编辑</button>
+            <button class="primary" @click="editBlockExit">退出编辑</button>
+          </div>
+        </template>
+        <template v-else>
+          <p>有未保存的修改，如何处理？</p>
+          <div class="edit-block-btns three">
+            <button class="primary" :disabled="editSaving" @click="editBlockSaveExit">{{ editSaving ? '保存中…' : '保存并退出' }}</button>
+            <button @click="editBlockContinue">继续编辑</button>
+            <button @click="editBlockDiscard">放弃并退出</button>
+          </div>
+        </template>
+      </div>
     </div>
 
     <div v-if="infoOpen" class="info-panel" @click.self="infoOpen = false">
