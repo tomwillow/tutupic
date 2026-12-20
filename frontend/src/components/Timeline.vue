@@ -4,11 +4,12 @@ import { api, type Asset } from '../api'
 import { versionOf } from '../assetVersion'
 import {
   groupByDate, loadScrollTop, shouldQueueReload, canLoadMore, overscrollReveal, isAtBottom,
-  buildCategoryOptions, type CategoryOption,
+  buildCategoryOptions, selectionAfterAction, type CategoryOption, type SelectAction,
 } from '../logic'
 import { useSelection } from '../composables/useSelection'
 import { useBulkSelect } from '../composables/useBulkSelect'
 import { deleteSelected, prepareMoveContext } from '../composables/useAssetActions'
+import { getAutoExitSelectMode } from '../composables/useSettings'
 import MoveDialog from './MoveDialog.vue'
 import RenameDialog from './RenameDialog.vue'
 
@@ -167,6 +168,7 @@ function onMoveDone(movedPaths: string[]) {
   selRemovePaths(movedPaths)
   bulk.removePaths(movedPaths)
   items.value = items.value.filter(a => !movedPaths.includes(a.path))
+  finishAction('move')
 }
 
 /** 就地移除已删除/已搬走的资产（供查看器内删除同步调用）。 */
@@ -182,6 +184,7 @@ async function doDelete() {
   const paths = [...selected.value]
   if (!(await deleteSelected(paths))) return
   removePaths(paths)
+  finishAction('delete')
 }
 
 /** 打开重命名对话框：照片视图选中项都是文件，名称取 basename。 */
@@ -193,18 +196,19 @@ function openRename() {
   showRename.value = true
 }
 
-/** 重命名完成：照片按 taken_at 排序（不依赖 name），就地换 path，保留位置/滚动/选中。 */
+/** 重命名完成：照片按 taken_at 排序（不依赖 name），就地换 path，定位到新路径并按开关收尾。 */
 function onRenameDone(r: { oldPath: string; newPath: string; isDir: boolean }) {
   selRemovePaths([r.oldPath])
   bulk.removePaths([r.oldPath])
   items.value = items.value.map(a => a.path === r.oldPath ? { ...a, path: r.newPath } : a)
-  setSelection([r.newPath])
+  finishAction('rename', r.newPath)
 }
 
 defineExpose({ openMove, doDelete, openRename, removePaths, loadMoreForViewer })
 
-// 高亮定位：查看器返回后滚动到当前图片
-watch(() => props.highlight, async (p) => {
+// 高亮定位：查看器返回后滚动到当前图片；重命名后用内部 highlight 滚到新路径
+const renameHighlight = ref('')
+async function scrollToPath(p: string) {
   if (!p) return
   await nextTick()
   const el = document.querySelector(`[data-path="${CSS.escape(p)}"]`)
@@ -212,7 +216,23 @@ watch(() => props.highlight, async (p) => {
     el.scrollIntoView({ behavior: 'smooth', block: 'center' })
     el.classList.add('just-viewed')
   }
-})
+}
+watch(() => props.highlight, scrollToPath)
+watch(renameHighlight, scrollToPath)
+
+/**
+ * 操作成功后的统一收尾：重命名先定位到新路径，再按开关决定是否退出选择模式。
+ * 关闭开关时等价于改造前的既有行为（重命名保留选中新路径、移动/删除保持选择模式）。
+ */
+function finishAction(action: SelectAction, newPath = '') {
+  const decision = selectionAfterAction(getAutoExitSelectMode(), action, newPath)
+  if (decision.focusPath) {
+    setSelection([decision.focusPath])
+    renameHighlight.value = decision.focusPath
+    setTimeout(() => { renameHighlight.value = '' }, 3000)
+  }
+  if (decision.exit) exitSelectMode()
+}
 
 // === 触底继续拖出「已到底」分割条 ===
 const endDragging = ref(false)

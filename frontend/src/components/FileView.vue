@@ -1,11 +1,12 @@
 <script setup lang="ts">
 import { ref, watch, onMounted, computed, nextTick } from 'vue'
 import { type Asset } from '../api'
-import { normalizeSelection, scrollTopForNavigate } from '../logic'
+import { normalizeSelection, scrollTopForNavigate, selectionAfterAction, type SelectAction } from '../logic'
 import { versionOf } from '../assetVersion'
 import { useSelection } from '../composables/useSelection'
 import { useDirList } from '../composables/useDirList'
 import { deleteSelected, prepareMoveContext } from '../composables/useAssetActions'
+import { getAutoExitSelectMode } from '../composables/useSettings'
 import MoveDialog from './MoveDialog.vue'
 import RenameDialog from './RenameDialog.vue'
 import DirBrowser from './DirBrowser.vue'
@@ -131,23 +132,39 @@ function openRename() {
   showRename.value = true
 }
 
-/** 重命名完成：重新加载当前目录（按 name 重排会跳位），定位到新路径并保留选中态。 */
-async function onRenameDone(r: { oldPath: string; newPath: string; isDir: boolean }) {
-  await load(path.value)
-  setSelection([r.newPath])
-  renameHighlight.value = r.newPath
-  setTimeout(() => { renameHighlight.value = '' }, 3000)
+/**
+ * 操作成功后的统一收尾：先按决策定位（重命名滚动到新路径），再按开关决定是否退出选择模式。
+ * 关闭开关时等价于改造前的既有行为（重命名保留选中新路径、移动/删除保持选择模式）。
+ */
+function finishAction(action: SelectAction, newPath = '') {
+  const decision = selectionAfterAction(getAutoExitSelectMode(), action, newPath)
+  if (decision.focusPath) {
+    setSelection([decision.focusPath])
+    renameHighlight.value = decision.focusPath
+    setTimeout(() => { renameHighlight.value = '' }, 3000)
+  }
+  if (decision.exit) exitSelectMode()
 }
 
-/** 移动完成：与删除同一条同步路径。 */
-function onMoveDone(movedPaths: string[]) { syncRemoved(movedPaths) }
+/** 重命名完成：重新加载当前目录（按 name 重排会跳位），定位到新路径，再按开关收尾。 */
+async function onRenameDone(r: { oldPath: string; newPath: string; isDir: boolean }) {
+  await load(path.value)
+  finishAction('rename', r.newPath)
+}
 
-/** 删除：公共预扫 + 确认 + 入回收站；成功后就地移除。 */
+/** 移动完成：与删除同一条同步路径，再按开关收尾。 */
+function onMoveDone(movedPaths: string[]) {
+  syncRemoved(movedPaths)
+  finishAction('move')
+}
+
+/** 删除：公共预扫 + 确认 + 入回收站；成功后就地移除并按开关收尾。 */
 async function doDelete() {
   if (!selected.value.size) return
   const paths = normalizeSelection([...selected.value])
   if (!(await deleteSelected(paths))) return
   syncRemoved(paths)
+  finishAction('delete')
 }
 
 defineExpose({ openMove, doDelete, openRename, syncRemoved })

@@ -43,7 +43,7 @@ export function groupByDate<T extends { taken_at: number }>(items: T[]): DateGro
 }
 
 export interface ViewState {
-  tab: 'photo' | 'file' | 'discover'
+  tab: 'photo' | 'file' | 'discover' | 'settings'
   category: string
   dir: string
   view: string   // 查看器当前图片 path，空表示未打开
@@ -60,7 +60,7 @@ export function parseState(search: string): ViewState {
   const q = new URLSearchParams(search)
   const tab = q.get('tab')
   return {
-    tab: tab === 'file' || tab === 'discover' ? tab : 'photo',
+    tab: tab === 'file' || tab === 'discover' || tab === 'settings' ? tab : 'photo',
     category: q.get('cat') || '全部',
     dir: q.get('dir') || '',
     view: q.get('view') || '',
@@ -231,6 +231,24 @@ export function normalizeSelection(selected: string[]): string[] {
 /** 全选按钮的下一步：已全选 → 清空；否则 → 全选。 */
 export function toggleAllSelected(allPaths: string[], selectedCount: number): string[] {
   return allPaths.length > 0 && selectedCount === allPaths.length ? [] : [...allPaths]
+}
+
+/** 整理类操作：移动 / 删除 / 重命名。 */
+export type SelectAction = 'move' | 'delete' | 'rename'
+
+/**
+ * 整理操作成功后，选择模式的收尾决策（设置项 autoExitSelectMode 驱动）。
+ * - autoExit=false：保持选择模式——改造前的既有行为，回归基线必须锁定。
+ * - autoExit=true：退出选择模式——新默认行为。
+ * - focusPath：重命名时无论是否退出，视图都要定位到新路径（Q8=A / Q9=A，
+ *   行为等价于「重命名完成后手动点一下退出选择模式」前先滚到新文件）。
+ */
+export function selectionAfterAction(
+  autoExit: boolean,
+  action: SelectAction,
+  newPath = ''
+): { exit: boolean; focusPath: string } {
+  return { exit: autoExit, focusPath: action === 'rename' ? newPath : '' }
 }
 
 /** 移动目标过滤：剔除自身及其后代目录，防止把目录移进自己/子目录。 */

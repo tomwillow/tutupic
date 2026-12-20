@@ -118,3 +118,30 @@ func TestPromoteTasksBatching(t *testing.T) {
 		t.Fatalf("分批提升数量: got %d, want 450", n)
 	}
 }
+
+func TestSettingGetSet(t *testing.T) {
+	openTestDB(t)
+	// 不存在时返回默认值
+	if got := GetSetting("auto_exit_select_mode", "1"); got != "1" {
+		t.Fatalf("缺省应返回默认值: got %s", got)
+	}
+	// 写入后读回
+	if err := SetSetting("auto_exit_select_mode", "0"); err != nil {
+		t.Fatalf("SetSetting: %v", err)
+	}
+	if got := GetSetting("auto_exit_select_mode", "1"); got != "0" {
+		t.Fatalf("写入后读回: got %s, want 0", got)
+	}
+	// 再写一次走 upsert，不新增行
+	if err := SetSetting("auto_exit_select_mode", "1"); err != nil {
+		t.Fatalf("SetSetting upsert: %v", err)
+	}
+	if got := GetSetting("auto_exit_select_mode", "0"); got != "1" {
+		t.Fatalf("upsert 后读回: got %s, want 1", got)
+	}
+	var n int
+	_ = DB.QueryRow(`SELECT COUNT(*) FROM settings WHERE key='auto_exit_select_mode'`).Scan(&n)
+	if n != 1 {
+		t.Fatalf("upsert 不应新增行: got %d", n)
+	}
+}

@@ -73,6 +73,10 @@ func migrate() error {
 			created_at INTEGER NOT NULL DEFAULT 0
 		)`,
 		`CREATE INDEX IF NOT EXISTS idx_tasks_status ON tasks(status, priority)`,
+		`CREATE TABLE IF NOT EXISTS settings (
+			key TEXT PRIMARY KEY,
+			value TEXT NOT NULL
+		)`,
 	}
 	for _, s := range stmts {
 		if _, err := DB.Exec(s); err != nil {
@@ -355,6 +359,23 @@ func Stats() (map[string]int, error) {
 		m[k] = n
 	}
 	return m, nil
+}
+
+// GetSetting 读取一个设置项；不存在时返回默认值 def。
+func GetSetting(key, def string) string {
+	var v string
+	err := DB.QueryRow(`SELECT value FROM settings WHERE key=?`, key).Scan(&v)
+	if err != nil {
+		return def
+	}
+	return v
+}
+
+// SetSetting 写入一个设置项（upsert）。
+func SetSetting(key, value string) error {
+	_, err := DB.Exec(`INSERT INTO settings(key, value) VALUES(?, ?)
+		ON CONFLICT(key) DO UPDATE SET value=excluded.value`, key, value)
+	return err
 }
 
 // SetThumbStatus 更新缩略图状态。

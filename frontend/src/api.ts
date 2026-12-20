@@ -30,6 +30,11 @@ export const api = {
   files: (path = '') => req<{ path: string; dirs?: { name: string; path: string }[]; files?: any[] }>(`/api/files?path=${encodeURIComponent(path)}`),
   detail: (path: string) => req<any>(`/api/detail?path=${encodeURIComponent(path)}`),
   stats: () => req<Record<string, number>>('/api/stats'),
+  settings: () => req<{ auto_exit_select_mode: boolean }>('/api/settings'),
+  setSettings: (patch: { auto_exit_select_mode?: boolean }) =>
+    req<{ auto_exit_select_mode: boolean }>('/api/settings', {
+      method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(patch),
+    }),
   promoteTasks: (paths: string[]) =>
     req<{ promoted: number }>('/api/tasks/promote', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ paths }) }),
   dirs: () => req<{ dirs: string[] }>('/api/dirs'),

@@ -1,6 +1,6 @@
 <script setup lang="ts">
 import { ref, onMounted, watch, computed } from 'vue'
-import { api, type Asset } from './api'
+import { type Asset } from './api'
 import { parseState, buildQuery, type ViewState } from './logic'
 import Timeline from './components/Timeline.vue'
 import FileView from './components/FileView.vue'
@@ -8,7 +8,9 @@ import SelectionBar from './components/SelectionBar.vue'
 import Viewer from './components/Viewer.vue'
 import UploadPanel from './components/UploadPanel.vue'
 import TrashPanel from './components/TrashPanel.vue'
+import SettingsView from './components/SettingsView.vue'
 import { toasts } from './toast'
+import { loadSettings } from './composables/useSettings'
 
 // 从 URL 初始化（刷新可恢复 tab/分类/目录）
 const initial = parseState(window.location.search)
@@ -17,8 +19,6 @@ const category = ref(initial.category)
 const dir = ref(initial.dir)
 const showUpload = ref(initial.upload)
 const showTrash = ref(initial.trash)
-const showSettings = ref(false)
-const stats = ref<Record<string, number>>({})
 
 // 公共选择态：不区分来源（文件 / 照片），由当前激活视图上报。
 const fileViewRef = ref<InstanceType<typeof FileView> | null>(null)
@@ -161,18 +161,23 @@ function syncFromURL() {
   clearSelectionState()
 }
 
-async function loadStats() {
-  try { stats.value = await api.stats() } catch (e) { /* 忽略 */ }
+// 进入设置页前记住来源 tab，返回时回到原处
+const settingsFrom = ref<ViewState['tab']>('photo')
+function openSettings() {
+  settingsFrom.value = tab.value === 'settings' ? 'photo' : tab.value
+  tab.value = 'settings'
+}
+function closeSettings() {
+  tab.value = settingsFrom.value
 }
 
 onMounted(() => {
   window.addEventListener('popstate', onPopState)
-  loadStats()
+  loadSettings()
 })
 // 状态变化 → 写 URL（查看器/面板开关、tab、分类、目录）
 watch([tab, category, dir, viewerOpen, showUpload, showTrash], pushURL)
 watch(tab, () => clearSelectionState())
-watch([showUpload, showTrash], () => { if (showUpload.value || showTrash.value) loadStats() })
 </script>
 
 <template>
@@ -180,7 +185,7 @@ watch([showUpload, showTrash], () => { if (showUpload.value || showTrash.value) 
     <header class="topbar">
       <div class="brand">tutupic <span class="sub">图库</span></div>
       <div class="top-actions">
-        <button @click="showSettings = true" title="设置">⚙</button>
+        <button @click="openSettings" title="设置">⚙</button>
         <button @click="showTrash = !showTrash" title="回收站">🗑</button>
         <button @click="showUpload = !showUpload" class="primary">＋ 上传</button>
       </div>
@@ -193,6 +198,7 @@ watch([showUpload, showTrash], () => { if (showUpload.value || showTrash.value) 
       <FileView v-else-if="tab === 'file'" ref="fileViewRef" @open="openViewer" :highlight="highlightPath"
                 :dir="dir" @dir-change="dir = $event" @view-photos="onViewPhotos"
                 @selection-change="onSelection" />
+      <SettingsView v-else-if="tab === 'settings'" @back="closeSettings" />
       <div v-else class="placeholder">
         <div class="placeholder-icon">🧭</div>
         <h2>发现</h2>
@@ -227,19 +233,5 @@ watch([showUpload, showTrash], () => { if (showUpload.value || showTrash.value) 
             @close="onViewerClosed" @deleted="onViewerDeleted" />
     <UploadPanel v-if="showUpload" @close="showUpload = false" />
     <TrashPanel v-if="showTrash" @close="showTrash = false" />
-    <div v-if="showSettings" class="modal-mask" @click.self="showSettings = false">
-      <div class="modal">
-        <h2>索引状态</h2>
-        <ul class="stats">
-          <li>媒体资产：<b>{{ stats.total_assets ?? 0 }}</b></li>
-          <li>缩略图完成：<b>{{ stats.thumb_done ?? 0 }}</b></li>
-          <li>缩略图失败：<b>{{ stats.thumb_fail ?? 0 }}</b></li>
-          <li>待处理任务：<b>{{ stats.task_pending ?? 0 }}</b></li>
-          <li>CR2 工具：<b>{{ stats.cr2_tool ? '就绪' : '未安装 (需 libraw-tools)' }}</b></li>
-        </ul>
-        <p class="hint">首次索引在后台运行，缩略图优先、CR2 转码低优先级。可随时刷新状态。</p>
-        <button @click="showSettings = false">关闭</button>
-      </div>
-    </div>
   </div>
 </template>

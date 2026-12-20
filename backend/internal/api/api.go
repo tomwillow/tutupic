@@ -37,6 +37,8 @@ func (s *Server) Router() *gin.Engine {
 	r.GET("/api/video", s.video)
 	r.GET("/api/detail", s.detail)
 	r.GET("/api/stats", s.stats)
+	r.GET("/api/settings", s.getSettings)
+	r.POST("/api/settings", s.setSettings)
 	r.POST("/api/tasks/promote", s.promoteTasks)
 
 	// 上传
@@ -315,6 +317,46 @@ func (s *Server) stats(c *gin.Context) {
 		m["cr2_tool"] = 1
 	}
 	c.JSON(200, m)
+}
+
+// 设置项 key。autoExitSelectMode 默认开启："0" 关闭 / "1" 开启，缺失按开启。
+const (
+	settingAutoExitSelect = "auto_exit_select_mode"
+)
+
+func settingBool(key string) bool {
+	return db.GetSetting(key, "1") != "0"
+}
+
+// getSettings 返回前端需要的设置项。缺省值在这里统一定义，前端拉取失败时另有一份兜底。
+func (s *Server) getSettings(c *gin.Context) {
+	c.JSON(200, gin.H{
+		"auto_exit_select_mode": settingBool(settingAutoExitSelect),
+	})
+}
+
+// setSettings 更新设置项。只认明确的 bool 字段，缺席字段不改动。
+func (s *Server) setSettings(c *gin.Context) {
+	var body struct {
+		AutoExitSelectMode *bool `json:"auto_exit_select_mode"`
+	}
+	if err := c.ShouldBindJSON(&body); err != nil {
+		c.JSON(400, gin.H{"error": err.Error()})
+		return
+	}
+	if body.AutoExitSelectMode != nil {
+		v := "0"
+		if *body.AutoExitSelectMode {
+			v = "1"
+		}
+		if err := db.SetSetting(settingAutoExitSelect, v); err != nil {
+			c.JSON(500, gin.H{"error": err.Error()})
+			return
+		}
+	}
+	c.JSON(200, gin.H{
+		"auto_exit_select_mode": settingBool(settingAutoExitSelect),
+	})
 }
 
 // promoteTasks 把当前可见的一批缩略图任务插队到最高优先级，并通知 worker 打断当前任务立即切换。
