@@ -2,6 +2,7 @@
 import { ref, watch, onMounted, computed, nextTick } from 'vue'
 import { type Asset } from '../api'
 import { normalizeSelection, scrollTopForNavigate } from '../logic'
+import { versionOf } from '../assetVersion'
 import { useSelection } from '../composables/useSelection'
 import { useDirList } from '../composables/useDirList'
 import { deleteSelected, prepareMoveContext } from '../composables/useAssetActions'
@@ -81,8 +82,8 @@ function openMedia(f: any) {
     id: 0, path: x.path,
     media_type: (x.ext === '.mp4' || x.ext === '.mov' || x.ext === '.avi' || x.ext === '.mts') ? 'video' : (x.ext === '.cr2' ? 'cr2' : 'image'),
     taken_at: 0, width: 0, height: 0, size: x.size,
-    thumb_url: `/api/thumb?path=${encodeURIComponent(x.path)}&size=320`,
-    preview_url: `/api/thumb?path=${encodeURIComponent(x.path)}&size=1024`,
+    thumb_url: `/api/thumb?path=${encodeURIComponent(x.path)}&size=320&v=${versionOf(x.path)}`,
+    preview_url: `/api/thumb?path=${encodeURIComponent(x.path)}&size=1024&v=${versionOf(x.path)}`,
   }))
   const idx = list.findIndex(x => x.path === f.path)
   if (idx < 0) return   // 已被移走/删除的残留行（理论上不该出现，防呆）

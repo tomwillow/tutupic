@@ -1,6 +1,7 @@
 <script setup lang="ts">
 import { ref, onMounted, onUnmounted, watch, computed, nextTick } from 'vue'
 import { api, type Asset } from '../api'
+import { versionOf } from '../assetVersion'
 import {
   groupByDate, loadScrollTop, shouldQueueReload, canLoadMore, overscrollReveal, isAtBottom,
   buildCategoryOptions, type CategoryOption,
@@ -114,6 +115,10 @@ function loadMore() {
   if (canLoadMore(items.value.length, total.value, loading.value)) load(false)
 }
 
+// 缩略图 URL 带内容版本号：编辑保存后 bump，返回照片流时不再复用旧方向缓存。
+function thumbOf(a: Asset): string {
+  return `/api/thumb?path=${encodeURIComponent(a.path)}&size=320&v=${versionOf(a.path)}`
+}
 function openAt(a: Asset) {
   if (consumePress()) return // 长按补发的 click 吞掉
   if (selectMode.value) { toggle(a.path); return }
@@ -303,10 +308,10 @@ watch(() => props.category, () => {
              :class="{ 'just-viewed': props.highlight === a.path, selected: selectMode && selected.has(a.path) }"
              @click="openAt(a)"
              @touchstart="onTouchStart(a.path)" @touchend="onTouchEnd" @touchmove="onTouchMove">
-          <img v-if="a.media_type !== 'video'" :src="a.thumb_url" :alt="a.path" loading="lazy" />
+          <img v-if="a.media_type !== 'video'" :src="thumbOf(a)" :alt="a.path" loading="lazy" />
           <div v-else class="video-thumb">
             <span class="video-fallback" aria-hidden="true">🎬</span>
-            <img :src="a.thumb_url" :alt="a.path" loading="lazy" @error="($event.target as HTMLImageElement).style.display = 'none'" />
+            <img :src="thumbOf(a)" :alt="a.path" loading="lazy" @error="($event.target as HTMLImageElement).style.display = 'none'" />
             <span class="play">▶</span>
           </div>
           <span v-if="a.media_type === 'cr2'" class="badge">RAW</span>

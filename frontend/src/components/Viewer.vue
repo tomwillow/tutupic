@@ -10,6 +10,7 @@ import {
   canEdit, applyEditState, editTransformCss, hasPendingEdit, normalizeEditState,
   IDENTITY_EDIT, type EditState, type EditOp,
 } from '../edit'
+import { versionOf, bumpVersion, thumbUrl } from '../assetVersion'
 
 const props = defineProps<{
   list: Asset[]
@@ -59,10 +60,6 @@ function tiersOf(role: SlideRole, a: Asset | null): number[] {
   if (!a) return []
   return slideSourceTiers(role, a.media_type, stageMin.value, scale.value)
 }
-function srcOfTier(a: Asset, tier: number): string {
-  if (tier === 0) return originalUrl(a.path) + '&t=' + Date.now()
-  return `/api/thumb?path=${encodeURIComponent(a.path)}&size=${tier}`
-}
 function isTierLoaded(path: string, tier: number): boolean {
   return !!loadedTiers.value[path]?.has(tier)
 }
@@ -84,10 +81,13 @@ const next = computed(() => idx.value < props.list.length - 1 ? props.list[idx.v
 // 三图轨道位置：基准恒为 -100%（current 永远在中间那张）+ 手指位移，与 idx 无关
 const trackStyle = computed(() => trackTransform(idx.value, dragX.value, dragging.value, committing.value))
 
-// 尺寸档位 → 图片 URL。tier=0 表示原图（带缓存旁路参数），其余为 /api/thumb?size=。
+// 尺寸档位 → 图片 URL。
+// 版本号来自模块级 store（按 path），编辑保存后 bump；重开查看器不会归零，
+// 避免 URL 退回 v=0 命中编辑前缓存的旧方向位图。
 function tierSrc(a: Asset, tier: number): string {
-  if (tier === 0) return originalUrl(a.path) + '&t=' + originalReqKey.value
-  return `/api/thumb?path=${encodeURIComponent(a.path)}&size=${tier}`
+  const v = versionOf(a.path)
+  if (tier === 0) return originalUrl(a.path) + '&v=' + v
+  return thumbUrl(a.path, tier)
 }
 // tier 是否作为「可见覆盖层」：首档始终显示（打底），更高档加载完成后叠加覆盖。
 function tierVisible(a: Asset, tiers: number[], tier: number): boolean {
@@ -220,18 +220,20 @@ function onEditOp(op: EditOp) {
 async function saveEdit() {
   if (editSaving.value || !current.value) return
   if (!editDirty.value) { closeEdit(); return }
+  const path = current.value.path
   editSaving.value = true
   editError.value = false
   try {
     const op = normalizeEditState(editState.value)
-    const res = await api.edit(current.value.path, op)
+    const res = await api.edit(path, op)
     // 用后端回传的新尺寸刷新当前资产（供详情页/播放器使用）
     if (current.value) {
       current.value.width = res.width
       current.value.height = res.height
     }
-    // 让详情与图片重新加载（缩略图缓存指纹随 mtime 变化已失效）
-    originalReqKey.value++
+    // bump 模块级版本号：所有档位（320/1024/原图）重新请求，且退出重开后不归零，
+    // 不再复用编辑前的旧方向缩略图。
+    bumpVersion(path)
     loadedTiers.value = {}
     await loadDetail()
     closeEdit()
@@ -420,8 +422,7 @@ function onDoubleClick() {
   else resetView()
 }
 
-// 原图（tier 0）由轨道内的 <img> 直接加载，状态由 img 的 load/error 驱动，不重复预取。
-const originalReqKey = ref(0)
+// 档位与加载状态（版本号来自模块级 assetVersion store，见 tierSrc）
 const currentTiers = computed(() => tiersOf('current', current.value))
 const originalRequested = computed(() => !isVideo.value && currentTiers.value.includes(0))
 const originalLoading = computed(() => originalRequested.value && !originalReady.value && !originalFailed.value)
@@ -437,7 +438,7 @@ function loadOriginal() { /* 兼容：放大时 tiers 已自动加入 0 档，�
 function retryOriginal() {
   originalFailed.value = false
   originalReady.value = false
-  originalReqKey.value++ // 变更 key 强制重建 tier-0 <img> 重新请求（附新时间戳绕缓存）
+  bumpVersion(current.value.path) // 变更 key 强制重建所有档位 <img> 重新请求（附新版本号绕缓存）
 }
 
 function measureStage() {
@@ -476,7 +477,7 @@ onUnmounted(() => {
          @dblclick="onDoubleClick">
       <div class="track" :style="trackStyle">
         <div class="slide" v-if="prev">
-          <img v-for="t in tiersOf('prev', prev)" :key="`${prev.path}#${t}`" class="layer"
+          <img v-for="t in tiersOf('prev', prev)" :key="`${prev.path}#${t}#${versionOf(prev.path)}`" class="layer"
                :class="{ hidden: !tierVisible(prev, tiersOf('prev', prev), t) }"
                :src="tierSrc(prev, t)" :alt="prev.path" draggable="false"
                @load="onTierImgLoad(prev, t)" />
@@ -484,7 +485,7 @@ onUnmounted(() => {
         <div class="slide" v-else></div>
         <div class="slide current">
           <template v-if="!isVideo">
-            <img v-for="t in currentTiers" :key="`${current.path}#${t}#${originalReqKey}`" class="layer"
+            <img v-for="t in currentTiers" :key="`${current.path}#${t}#${versionOf(current.path)}`" class="layer"
                  :class="[{ hidden: !tierVisible(current, currentTiers, t) }, { editing }, { 'flip-instant': editFlipInstant }]"
                  :src="tierSrc(current, t)" :alt="current?.path" draggable="false"
                  :style="{ transform: editing ? editCss : `translate(${tx}px, ${ty}px) scale(${scale})` }"
@@ -493,7 +494,7 @@ onUnmounted(() => {
           <video v-else :key="current.path" :src="videoUrl(current?.path || '')" controls autoplay playsinline></video>
         </div>
         <div class="slide" v-if="next">
-          <img v-for="t in tiersOf('next', next)" :key="`${next.path}#${t}`" class="layer"
+          <img v-for="t in tiersOf('next', next)" :key="`${next.path}#${t}#${versionOf(next.path)}`" class="layer"
                :class="{ hidden: !tierVisible(next, tiersOf('next', next), t) }"
                :src="tierSrc(next, t)" :alt="next.path" draggable="false"
                @load="onTierImgLoad(next, t)" />
@@ -515,27 +516,27 @@ onUnmounted(() => {
       <div class="edit-ops">
         <button class="edit-op" :disabled="!canEditCurrent" @click="onEditOp('rot270')" title="向左旋转90°">
           <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M3 12a9 9 0 1 0 9-9 9.75 9.75 0 0 0-6.74 2.74L3 8"/><path d="M3 3v5h5"/></svg>
-          <span>左转</span>
+          <span class="edit-label">左转</span>
         </button>
         <button class="edit-op" :disabled="!canEditCurrent" @click="onEditOp('rot90')" title="向右旋转90°">
           <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M21 12a9 9 0 1 1-9-9 9.75 9.75 0 0 1 6.74 2.74L21 8"/><path d="M21 3v5h5"/></svg>
-          <span>右转</span>
+          <span class="edit-label">右转</span>
         </button>
         <button class="edit-op" :disabled="!canEditCurrent" @click="onEditOp('rot180')" title="旋转180°">
           <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M20 7a8 8 0 0 0-14-2L4 7"/><path d="M4 3v4h4"/><path d="M4 17a8 8 0 0 0 14 2l2-2"/><path d="M20 21v-4h-4"/></svg>
-          <span>180°</span>
+          <span class="edit-label">180°</span>
         </button>
         <button class="edit-op" :disabled="!canEditCurrent" @click="onEditOp('flipH')" title="水平翻转">
           <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M12 3v18"/><path d="m8 7-4 5 4 5"/><path d="m16 7 4 5-4 5"/></svg>
-          <span>水平<br>翻转</span>
+          <span class="edit-label"><span>水平</span><span>翻转</span></span>
         </button>
         <button class="edit-op" :disabled="!canEditCurrent" @click="onEditOp('flipV')" title="垂直翻转">
           <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M3 12h18"/><path d="m7 8 5-4 5 4"/><path d="m7 16 5 4 5-4"/></svg>
-          <span>垂直<br>翻转</span>
+          <span class="edit-label"><span>垂直</span><span>翻转</span></span>
         </button>
         <button class="edit-op" :disabled="!canEditCurrent" @click="onEditOp('reset')" title="重置">
           <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M3 12a9 9 0 1 0 9-9 9.75 9.75 0 0 0-6.74 2.74L3 8"/><path d="M3 3v5h5"/></svg>
-          <span>重置</span>
+          <span class="edit-label">重置</span>
         </button>
       </div>
       <div class="edit-actions">

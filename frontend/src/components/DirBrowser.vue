@@ -5,6 +5,7 @@
 import { watch, nextTick } from 'vue'
 import Breadcrumb from './Breadcrumb.vue'
 import { isVideoFile } from '../logic'
+import { versionOf } from '../assetVersion'
 
 type Dir = { name: string; path: string }
 
@@ -76,7 +77,7 @@ watch(() => [props.path, props.dirs, props.files], () => nextTick(scrollHighligh
         <input v-if="selectMode" type="checkbox" :checked="selected?.has(f.path)" @click.stop="emit('toggle', f.path)" />
         <span v-if="f.is_media" class="thumb" :class="{ 'video-thumb': isVideoFile(f.ext) }">
           <span v-if="isVideoFile(f.ext)" class="video-fallback" aria-hidden="true">🎬</span>
-          <img :src="`/api/thumb?path=${encodeURIComponent(f.path)}&size=320`" loading="lazy"
+          <img :src="`/api/thumb?path=${encodeURIComponent(f.path)}&size=320&v=${versionOf(f.path)}`" loading="lazy"
                @error="($event.target as HTMLImageElement).style.display = 'none'" />
           <span v-if="isVideoFile(f.ext)" class="play">▶</span>
         </span>

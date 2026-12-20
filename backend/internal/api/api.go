@@ -223,6 +223,10 @@ func (s *Server) thumbnail(c *gin.Context) {
 		// Generate 返回最后一档；这里必须重新按请求尺寸定位。
 		abs = thumb.CacheAbsPath(a, size)
 	}
+	// 编辑保存后缓存文件指纹（size+mtime）变化，URL 却不变；
+	// 强制浏览器每次重新校验，避免查看器/网格继续显示旋转前的旧缩略图。
+	// c.File 内部用 http.ServeFile 处理 If-Modified-Since，未变化时仍返回 304。
+	c.Header("Cache-Control", "no-cache")
 	c.File(abs)
 }
 

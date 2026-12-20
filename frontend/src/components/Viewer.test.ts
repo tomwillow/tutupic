@@ -1,5 +1,6 @@
 // @vitest-environment jsdom
 import { describe, it, expect, vi, beforeEach } from 'vitest'
+import * as AV from '../assetVersion'
 import { mount } from '@vue/test-utils'
 import Viewer from './Viewer.vue'
 
@@ -23,6 +24,7 @@ function mk(list: any[], index = 1, total = 100) {
 }
 
 beforeEach(() => {
+  AV.resetVersions();
   (api.detail as any).mockResolvedValue({
     path: 'p1.jpg', exif: { Make: 'Canon', FNumber: 'f/2.8' },
     taken_at: 1704067200, mtime: 1704153600, width: 6000, height: 4000,
@@ -156,5 +158,71 @@ describe('Viewer 组件：编辑栏', () => {
     expect(w.find('.edit-block-card').text()).toContain('继续编辑')
     expect(w.find('.edit-block-card').text()).toContain('退出编辑')
     expect(w.find('.editbar').exists()).toBe(true)
+  })
+
+  it('连续左转两次后保存：提交 rot180（预览角度与落盘操作一致）', async () => {
+    ;(api.edit as any).mockClear()
+    ;(api.edit as any).mockResolvedValue({ ok: true, op: 'rot180', width: 4000, height: 6000, taken_at: 0 })
+    const w = mk([asset(0), asset(1), asset(2)], 1, 100)
+    await editBtnOf(w)!.trigger('click')
+    const left = w.findAll('.edit-op').find((b: any) => b.text().includes('左转'))!
+    await left.trigger('click')
+    await left.trigger('click')
+    expect(w.find('.slide.current img').attributes('style')).toContain('rotate(-180deg)')
+    await w.find('.edit-done').trigger('click')
+    await new Promise(r => setTimeout(r, 0))
+    expect((api.edit as any).mock.calls.length).toBe(1)
+    expect((api.edit as any).mock.calls[0][1]).toBe('rot180')
+  })
+
+  it('保存编辑后缩略图 URL 带新版本号：浏览器不再复用未旋转的旧缓存', async () => {
+    ;(api.edit as any).mockClear()
+    ;(api.edit as any).mockResolvedValue({ ok: true, op: 'rot90', width: 4000, height: 6000, taken_at: 0 })
+    const w = mk([asset(0), asset(1), asset(2)], 1, 100)
+    const srcsOf = () => w.find('.slide.current').findAll('img').map(i => i.attributes('src') || '')
+    const before = srcsOf()
+    expect(before.length).toBeGreaterThan(0)
+    expect(before.every(s => s.includes('v=0'))).toBe(true)
+    await editBtnOf(w)!.trigger('click')
+    const right = w.findAll('.edit-op').find((b: any) => b.text().includes('右转'))!
+    await right.trigger('click')
+    await w.find('.edit-done').trigger('click')
+    await new Promise(r => setTimeout(r, 0))
+    const after = srcsOf()
+    expect(after.length).toBe(before.length)
+    expect(after.every(s => s.includes('v=1'))).toBe(true)
+    expect(after.some((s, i) => s !== before[i])).toBe(true)
+  })
+
+  it('重开查看器后缩略图 URL 仍带编辑后的版本号（模块级版本不归零）', async () => {
+    AV.resetVersions()
+    const p = 'p1.jpg'
+    // 模拟第一次打开时保存编辑 → bump 到 1
+    AV.bumpVersion(p)
+    expect(AV.versionOf(p)).toBe(1)
+    // 模拟退出后重开：新 mount 的 Viewer 必须读到 v=1，而不是回落到 v=0
+    const w = mk([asset(0), asset(1), asset(2)], 1, 100)
+    const srcs = w.find('.slide.current').findAll('img').map(i => i.attributes('src') || '')
+    expect(srcs.length).toBeGreaterThan(0)
+    expect(srcs.every(s => s.includes('v=1'))).toBe(true)
+    expect(srcs.every(s => !s.includes('v=0'))).toBe(true)
+  })
+
+  it('两次编辑累积版本号到 2，重开仍读到 v=2', async () => {
+    AV.resetVersions()
+    const p = 'p1.jpg'
+    AV.bumpVersion(p)
+    AV.bumpVersion(p)
+    const w = mk([asset(0), asset(1), asset(2)], 1, 100)
+    const srcs = w.find('.slide.current').findAll('img').map(i => i.attributes('src') || '')
+    expect(srcs.every(s => s.includes('v=2'))).toBe(true)
+  })
+
+  it('编辑按钮双行文字拆成独立行元素，便于水平居中', async () => {
+    const w = mk([asset(0), asset(1), asset(2)], 1, 100)
+    await editBtnOf(w)!.trigger('click')
+    const flipH = w.findAll('.edit-op').find((b: any) => b.text().includes('水平'))!
+    expect(flipH.find('br').exists()).toBe(false)
+    expect(flipH.findAll('.edit-label > span').length).toBe(2)
   })
 })

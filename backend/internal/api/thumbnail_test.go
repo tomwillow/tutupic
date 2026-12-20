@@ -43,6 +43,11 @@ func TestThumbnailReturnsRequestedSize(t *testing.T) {
 	if w.Code != 200 {
 		t.Fatalf("status=%d body=%s", w.Code, w.Body.String())
 	}
+	// 编辑保存后缩略图缓存文件指纹变化；必须让浏览器重新校验，否则格子与查看器
+	// 会一直显示未旋转的旧位图（原图放大时才正确）。
+	if got := w.Header().Get("Cache-Control"); got != "no-cache" {
+		t.Fatalf("Cache-Control=%q, want no-cache", got)
+	}
 	img, err := jpeg.Decode(bytes.NewReader(w.Body.Bytes()))
 	if err != nil {
 		t.Fatal(err)

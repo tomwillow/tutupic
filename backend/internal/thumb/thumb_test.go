@@ -135,6 +135,25 @@ func TestFingerprintCacheInvalidatesAndCleansOldVersions(t *testing.T) {
 	}
 }
 
+// 回归：连续快速编辑同一张图，文件 size 回到相同值（如 180° 连转两次回到原图），
+// 且 mtime 落在同一秒内。秒级 mtime + size 的指纹会碰撞，导致缩略图缓存不失效，
+// 表现为"保存后缩略图仍是旧方向、放大加载原图才看到新方向"。
+// 指纹必须纳入纳秒级修改时间。
+func TestFingerprintDistinguishesSubSecondMtime(t *testing.T) {
+	setupCache(t)
+	sec := time.Date(2026, 12, 17, 0, 33, 58, 0, time.UTC).Unix()
+	// 同一秒、同一 size，仅纳秒不同
+	a0 := &db.Asset{Path: "a.jpg", MediaType: "image", SizeBytes: 9337, Mtime: sec, MtimeNS: 410539143}
+	a1 := &db.Asset{Path: "a.jpg", MediaType: "image", SizeBytes: 9337, Mtime: sec, MtimeNS: 825537608}
+
+	if a0.Mtime != a1.Mtime {
+		t.Fatalf("测试前提：秒级 Mtime 应相同，实际 %d vs %d", a0.Mtime, a1.Mtime)
+	}
+	if fingerprint(a0) == fingerprint(a1) {
+		t.Fatalf("同一秒内不同纳秒 mtime 必须产生不同指纹，实际相同: %s", fingerprint(a0))
+	}
+}
+
 func TestFailedGenerationKeepsOldCache(t *testing.T) {
 	setupCache(t)
 	var buf bytes.Buffer

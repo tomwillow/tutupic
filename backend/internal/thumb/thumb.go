@@ -91,6 +91,7 @@ func Refresh(a *db.Asset) error {
 	}
 	a.SizeBytes = fi.Size()
 	a.Mtime = fi.ModTime().Unix()
+	a.MtimeNS = fi.ModTime().UnixNano()
 	return nil
 }
 
@@ -107,8 +108,15 @@ func CacheAbsPath(a *db.Asset, size int) string {
 }
 
 func fingerprint(a *db.Asset) string {
-	// v2：视频检测图不再直接充当缩略图，版本前缀确保旧的低清灰度缓存自动失效。
-	return "v2-" + strconv.FormatInt(a.SizeBytes, 10) + "-" + strconv.FormatInt(a.Mtime, 10)
+	// v3：改用纳秒级 mtime。连续快速编辑时文件 size 可能回到相同值（如 180° 连转两次
+	// 回到原图），且落在该秒的同一秒内——秒级 mtime + size 会碰撞，导致缩略图缓存不失效，
+	// 表现为"保存后缩略图仍是旧方向、放大加载原图才看到新方向"。
+	// MtimeNS 为 0 的旧调用（如未走 Refresh 的构造）回退到秒级 * 1e9，行为等价且安全。
+	mt := a.MtimeNS
+	if mt == 0 {
+		mt = a.Mtime * int64(time.Second)
+	}
+	return "v3-" + strconv.FormatInt(a.SizeBytes, 10) + "-" + strconv.FormatInt(mt, 10)
 }
 
 func pathLock(path string) *sync.Mutex {

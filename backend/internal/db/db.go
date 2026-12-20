@@ -20,6 +20,7 @@ type Asset struct {
 	SHA256      string
 	TakenAt     int64  // EXIF 拍摄时间（unix秒），缺失时为 mtime
 	Mtime       int64
+	MtimeNS     int64 // 纳秒级修改时间，仅内存用于缩略图缓存指纹；不落库、不进 API（详情展示仍用秒级 Mtime）
 	Width       int
 	Height      int
 	MediaType   string // image / video / cr2
