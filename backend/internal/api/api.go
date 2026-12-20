@@ -244,22 +244,23 @@ func (s *Server) original(c *gin.Context) {
 		c.Status(404)
 		return
 	}
-	if a.MediaType == "cr2" {
+	ext := strings.ToLower(filepath.Ext(rel))
+	if a.MediaType == "cr2" || ext == ".heic" || ext == ".heif" {
 		if err := thumb.Refresh(a); err != nil {
 			c.Status(404)
 			return
 		}
-		abs := thumb.CacheAbsPath(a, 1024)
+		abs := thumb.FullSizeCacheAbsPath(a)
 		if abs == "" {
 			c.Status(404)
 			return
 		}
 		if _, err := os.Stat(abs); os.IsNotExist(err) {
-			if _, err := thumb.Generate(a); err != nil {
+			if _, err := thumb.GenerateFullSizeJPEG(a); err != nil {
 				c.Status(500)
 				return
 			}
-			abs = thumb.CacheAbsPath(a, 1024)
+			abs = thumb.FullSizeCacheAbsPath(a)
 		}
 		c.Header("Content-Type", "image/jpeg")
 		c.File(abs)

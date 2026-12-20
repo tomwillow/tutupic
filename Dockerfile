@@ -23,7 +23,7 @@ RUN set -eux; \
         sed -i "s|deb.debian.org|$MIRROR|g" /etc/apt/sources.list; \
     fi; \
     apt-get update; \
-    apt-get install -y --no-install-recommends dcraw ffmpeg libjpeg-turbo-progs libimage-exiftool-perl ca-certificates tzdata; \
+    apt-get install -y --no-install-recommends dcraw ffmpeg libheif-examples libjpeg-turbo-progs libimage-exiftool-perl ca-certificates tzdata; \
     rm -rf /var/lib/apt/lists/*
 
 WORKDIR /app

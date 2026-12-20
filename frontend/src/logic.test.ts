@@ -6,6 +6,7 @@ import {
   buildCategoryOptions,
   buildBreadcrumbs, normalizeSelection, toggleAllSelected, filterMoveTargets,
   parentDir, isNoOpMove, partitionNoOp, pageBatches, estimateEtaMs,
+  originalBarState, originalBarText, derivedFormat,
   type ViewState,
 } from './logic'
 
@@ -380,5 +381,59 @@ describe('estimateEtaMs：全选进度预估', () => {
     expect(estimateEtaMs(3000, 0, 600)).toBe(0)
     expect(estimateEtaMs(0, 300, 600)).toBe(0)
     expect(estimateEtaMs(3000, 600, 600)).toBe(0)
+  })
+})
+
+describe('原图状态横条', () => {
+  const base = {
+    path: 'a.jpg', mediaType: 'image', isCurrent: true, editing: false,
+    tier0Loaded: false, tier0Loading: false,
+  }
+
+  it('JPG 未加载原图：提示放大查看原图', () => {
+    expect(originalBarState(base)).toBe('zoom')
+  })
+
+  it('原图加载中：显示正在加载原图', () => {
+    expect(originalBarState({ ...base, tier0Loading: true })).toBe('loading')
+  })
+
+  it('JPG 原图已显示：隐藏横条', () => {
+    expect(originalBarState({ ...base, tier0Loaded: true })).toBe('hidden')
+  })
+
+  it('HEIC 未加载原图：同样提示放大查看原图', () => {
+    expect(originalBarState({ ...base, path: 'a.HEIC' })).toBe('zoom')
+  })
+
+  it('HEIC 全尺寸派生图已显示：格式提示', () => {
+    expect(originalBarState({ ...base, path: 'a.HEIC', tier0Loaded: true })).toBe('derived')
+  })
+
+  it('HEIF / CR2 派生图已显示：格式提示', () => {
+    expect(originalBarState({ ...base, path: 'a.heif', tier0Loaded: true })).toBe('derived')
+    expect(originalBarState({ ...base, path: 'a.CR2', tier0Loaded: true })).toBe('derived')
+  })
+
+  it('视频、非当前项、编辑态：隐藏横条', () => {
+    expect(originalBarState({ ...base, mediaType: 'video' })).toBe('hidden')
+    expect(originalBarState({ ...base, isCurrent: false })).toBe('hidden')
+    expect(originalBarState({ ...base, editing: true })).toBe('hidden')
+  })
+
+  it('格式名按实际扩展名大写', () => {
+    expect(derivedFormat('a.HEIC')).toBe('HEIC')
+    expect(derivedFormat('a.heif')).toBe('HEIF')
+    expect(derivedFormat('a.CR2')).toBe('CR2')
+    expect(derivedFormat('a.jpg')).toBe('JPG')
+    expect(derivedFormat('noext')).toBe('')
+  })
+
+  it('文案四态', () => {
+    expect(originalBarText('hidden', 'a.jpg')).toBe('')
+    expect(originalBarText('zoom', 'a.jpg')).toBe('放大查看原图')
+    expect(originalBarText('loading', 'a.jpg')).toBe('正在加载原图…')
+    expect(originalBarText('derived', 'a.HEIC')).toBe('由于格式(HEIC)原因无法直接加载原图')
+    expect(originalBarText('derived', 'a.cr2')).toBe('由于格式(CR2)原因无法直接加载原图')
   })
 })

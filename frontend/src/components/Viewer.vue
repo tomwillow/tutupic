@@ -4,6 +4,7 @@ import { api, originalUrl, videoUrl, type Asset } from '../api'
 import {
   resolveSwipe, isTap, trackTransform, settleSwipe, COMMIT_FREEZE_FRAMES,
   slideSourceTiers, formatPageLabel, shouldPrefetchMore, detailSections, type SlideRole,
+  originalBarState, originalBarText,
 } from '../logic'
 import { deleteSelected } from '../composables/useAssetActions'
 import {
@@ -426,6 +427,19 @@ function onDoubleClick() {
 const currentTiers = computed(() => tiersOf('current', current.value))
 const originalRequested = computed(() => !isVideo.value && currentTiers.value.includes(0))
 const originalLoading = computed(() => originalRequested.value && !originalReady.value && !originalFailed.value)
+const originalBar = computed(() => {
+  const a = current.value
+  if (!a) return { state: 'hidden' as const, text: '' }
+  const state = originalBarState({
+    path: a.path,
+    mediaType: a.media_type,
+    isCurrent: true,
+    editing: editing.value,
+    tier0Loaded: originalReady.value,
+    tier0Loading: originalLoading.value,
+  })
+  return { state, text: originalBarText(state, a.path) }
+})
 
 function onTierImgLoad(a: Asset, tier: number) {
   onTierLoad(a, tier)
@@ -462,6 +476,7 @@ onUnmounted(() => {
 
 <template>
   <div class="viewer" :class="{ immersive }">
+    <div v-if="originalBar.text" class="original-bar" :class="originalBar.state">{{ originalBar.text }}</div>
     <div class="vtop">
       <button class="vbtn" @click="close">‹ 返回</button>
       <span class="page">{{ pageLabel }}</span>
@@ -506,7 +521,6 @@ onUnmounted(() => {
     <button v-if="idx > 0" class="nav left" @click="go(-1)">‹</button>
     <button v-if="idx < list.length - 1" class="nav right" @click="go(1)">›</button>
 
-    <div v-if="originalLoading" class="notice bottom">正在加载原图…</div>
     <div v-if="moreError" class="notice bottom error" @click="retryMore">加载下一页失败 · 点击重试</div>
 
     <div v-if="editError" class="notice bottom error" @click="retryEdit">保存失败 · 点击重试</div>

@@ -135,7 +135,8 @@
 - 白底/黑底两种模式都支持上述手势
 
 **原图说明**
-- JPG/HEIC/视频封面 → 原始文件；CR2 → 派生的大尺寸 JPG（原件永不直接喂浏览器）
+- JPG/PNG → 原始文件；HEIC/HEIF/CR2 → **按需生成的全尺寸派生 JPG**（严格保持原图像素，HEIC/HEIF 经 libheif 有损转码；原件永不直接喂浏览器）
+- 查看器置顶原图状态横条：未加载原图档时显示「放大查看原图」；加载中显示「正在加载原图…」；JPG/PNG 原图已显示时隐藏；HEIC/HEIF/CR2 派生图已显示时显示「由于格式(实际扩展名)原因无法直接加载原图」。仅当前项显示，视频/编辑态隐藏，沉浸模式保留
 - 视频：`<video>` 直出 + HTTP Range 按需取，**不转码**
 
 ### 4.4 上传
@@ -211,7 +212,7 @@
 6. 上传页选目录（默认未整理、可新建）；大文件断点续传；重复文件提示
 7. 大图：双模式切换、左右滑、双指缩放/平移/双击、页码当前集合内、返回定位到当前图并高亮
 8. 原图加载有顶部提示条，失败可重试
-9. 视频直出可播；CR2 显示派生 JPG，原件不动
+9. 视频直出可播；CR2/HEIC/HEIF 显示按需生成的全尺寸派生 JPG，原件不动；查看器原图状态横条四态正确
 10. 外部用映射盘改动文件后，刷新页面索引能跟上（inotify + 启动全量兜底）
 11. 首次索引后台队列有进度页、可中断续跑
 12. 派生文件不进入照片树，无 inotify 循环
@@ -220,7 +221,7 @@
 
 ## 9. 部署方式（Docker Compose，2026-12-06 补充）
 
-**单容器**，Go 后端 + 前端 dist + dcraw 全打进镜像（最终 106MB），SQLite 索引随 `data/` 持久化。
+**单容器**，Go 后端 + 前端 dist + dcraw + heif-convert + ffmpeg 全打进镜像（含 HEIC/视频解码依赖），SQLite 索引随 `data/` 持久化。
 
 ### 显眼挂载目录（项目根）
 
@@ -354,3 +355,24 @@ docker compose restart tutupic      # 改 config.json 后重启生效
 **修复**：新增 committing 状态，复位帧强制 transition=none；用双 requestAnimationFrame（COMMIT_FREEZE_FRAMES=2）确保浏览器 paint 至少一帧无过渡状态后才恢复过渡。trackTransform 增加 committing 参数，transition 由纯函数 trackTransition(dragging, committing) 决定。
 
 **测试**：logic.test.ts 新增 2 例（trackTransition 三种组合断言 + COMMIT_FREEZE_FRAMES>=2），先 FAIL 后 PASS；42 例全绿。
+
+## 13. 体验修复 E13：HEIC/HEIF 支持与通用原图状态横条
+
+**现象**：HEIC/HEIF 已纳入扫描且尺寸可解析，但缩略图走 Go `image.Decode`（无 HEIC 解码器）必然失败；原图直出 HEIC 在 Chrome/Edge 无法解码；HEIC 的 EXIF 嵌在 ISOBMFF 中，goexif 读不到，导致 taken_at 回退 mtime。
+
+**修复**：
+- 镜像安装 `libheif-examples`（Debian bookworm 包名，提供 `heif-convert`；`libheif-tools` 是较新发行版的包名），缩略图对 HEIC/HEIF 走 `heif-convert` 高质量 JPEG 解码。
+- CR2/HEIC/HEIF 的 `/api/original` 改为按需生成**全尺寸派生 JPG**（严格保持原图像素，quality=90），复用现有指纹缓存；普通 320/1024 缩略图仍由 worker 预生成，全尺寸图仅缓存 miss 时生成。
+- HEIC/HEIF 扫描时用镜像自带的 `exiftool -j -a -G1` 回填完整 `exif_json`（保留 group 前缀）与 `taken_at`；时间回退链为 DateTimeOriginal → CreateDate → mtime。
+- 查看器新增通用置顶横条：未加载原图档 →「放大查看原图」；加载中 →「正在加载原图…」；原始文件已显示 → 隐藏；派生图已显示 →「由于格式(HEIC/HEIF/CR2)原因无法直接加载原图」。仅 current 显示，视频/编辑态隐藏，沉浸模式保留。
+- HEIC 编辑旋转与「下载原图」按钮本次不做。
+
+**测试**：后端新增 HEIC 路径识别、全尺寸派生缓存、exiftool JSON/回退链、original 分派测试；前端新增横条四态纯函数与组件测试。先 FAIL 后 PASS：`go test ./...` 全绿，前端 169 例全绿，`npm run build` 通过。真实 HEIC 样本回归与部署结果见部署记录。
+
+**部署记录（2026-12-20）**：
+- 已部署到 `192.168.2.6:1025`，健康检查通过；容器内 `heif-convert` 与 `exiftool` 均就位。
+- 真实 HEIC 样本 `2024/2024羽羽/IMG_20240913_101503.HEIC`（主图 3072×4096）：`/api/thumb` 320 档返回 240×320 JPEG，1024 档返回 768×1024 JPEG；`/api/original` 返回 3072×4096 全尺寸 JPEG。
+- 真实 CR2 样本 `未整理/新建文件夹/IMG_8679.CR2`：`/api/original` 返回 5496×3670 全尺寸 JPEG。
+- 全尺寸缓存命中约 7ms；普通缩略图重新生成不会清理 `_-1.jpg` 全尺寸缓存。
+- HEIC 的 `ispe` 可能先命中内嵌缩略图（实测 512×512），已修复为优先采用 exiftool 的主图 `ImageWidth/ImageHeight`，`ispe` 仅作兜底。
+- 目标 HEIC 真实 `BuildAsset + UpsertAsset` 回填验证：`taken_at=2024-09-13 10:15:04 UTC`，主图 3072×4096，`exif_json` 131 个字段；`ExifIFD:DateTimeOriginal` / `IFD0:Make` 等 group 前缀保留，`SourceFile` 已剔除。

@@ -226,3 +226,22 @@ describe('Viewer 组件：编辑栏', () => {
     expect(flipH.findAll('.edit-label > span').length).toBe(2)
   })
 })
+
+describe('Viewer 组件：原图状态横条', () => {
+  it('JPG 未加载原图时显示置顶放大提示', () => {
+    const w = mk([asset(0), asset(1), asset(2)], 1, 100)
+    expect(w.find('.original-bar').exists()).toBe(true)
+    expect(w.find('.original-bar').text()).toBe('放大查看原图')
+  })
+
+  it('HEIC 未加载原图时同样显示放大提示', () => {
+    const w = mk([asset(0), { ...asset(1), path: 'p1.HEIC' }, asset(2)], 1, 100)
+    expect(w.find('.original-bar').exists()).toBe(true)
+    expect(w.find('.original-bar').text()).toBe('放大查看原图')
+  })
+
+  it('视频不显示横条', () => {
+    const w = mk([asset(0), { ...asset(1), path: 'p1.mp4', media_type: 'video' }, asset(2)], 1, 100)
+    expect(w.find('.original-bar').exists()).toBe(false)
+  })
+})

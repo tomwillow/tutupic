@@ -37,7 +37,7 @@ Design philosophy:
 
 - **The filesystem is the single source of truth.** Photos live untouched in folders; the DB is only an index cache. Delete the DB and rescan anytime — your photos remain.
 - **No import, no lock-in.** No private format, no derived files written into your photo tree.
-- **One small container.** Backend + frontend + SQLite in a ~106MB image; one command to run.
+- **One small container.** Backend + frontend + SQLite in a single image (with HEIC/video decoding dependencies); one command to run.
 
 ---
 
@@ -45,7 +45,7 @@ Design philosophy:
 
 - **Timeline**: grouped by EXIF capture time, native-gallery feel, per-album browsing, infinite scroll.
 - **File view**: real directory tree, all file types treated equally, breadcrumb navigation, long-press multi-select with batch move / rename / delete.
-- **Photo viewer**: light / immersive dark modes, swipe navigation, pinch-to-zoom originals, auto-locate the current photo on return; CR2 via derived JPG, videos streamed without transcoding.
+- **Photo viewer**: light / immersive dark modes, swipe navigation, pinch-to-zoom originals, auto-locate the current photo on return; CR2/HEIC/HEIF via on-demand full-size derived JPG, videos streamed without transcoding.
 - **Upload**: upload to a chosen folder (defaults to "Unsorted"), chunked + resumable for large files, hash-based duplicate detection — you decide whether to skip or keep.
 - **Recycle bin**: delete = move to a hidden trash, restore or empty anytime, never physical removal.
 - **External change tracking**: inotify + startup full scan — external changes from mapped drives or other services are picked up automatically.
@@ -57,7 +57,7 @@ Design philosophy:
 | Aspect | tutupic | Immich | PhotoPrism | Synology Photos | Google Photos |
 |---|---|---|---|---|---|
 | Focus | Lightweight LAN gallery | Self-hosted manager | AI-powered archive | Built into NAS | Public cloud |
-| Deployment | Single container ~106MB | Multi-container + Redis/DB | Multi-container + MariaDB | One-click on NAS | None |
+| Deployment | Single container, no external services | Multi-container + Redis/DB | Multi-container + MariaDB | One-click on NAS | None |
 | Auth | ❌ Single-user, no login | ✅ Multi-user | ✅ Multi-user | ✅ Multi-user | ✅ Accounts |
 | Source of truth | Filesystem | Database | Database | Database | Cloud |
 | File ops | ✅ Move/rename/delete | Partial | Partial | ✅ Yes | Limited |
@@ -112,7 +112,7 @@ tutupic/
 └── scripts/                  # deploy.sh
 ```
 
-- **Backend**: Go 1.20 + Gin, SQLite index (`assets` / `tasks` / `settings`), inotify for external changes, dcraw for CR2.
+- **Backend**: Go 1.20 + Gin, SQLite index (`assets` / `tasks` / `settings`), inotify for external changes, dcraw for CR2 and heif-convert for HEIC/HEIF.
 - **Frontend**: Vue 3 + Vite, no router library (view state in URL query, layered back navigation + refresh restore).
 - **Source of truth**: the `photos_root` directory itself; DB, thumbnail cache, and trash all live in `data/` — one directory to back up.
 

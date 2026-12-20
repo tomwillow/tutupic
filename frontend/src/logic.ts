@@ -334,6 +334,48 @@ export function slideSourceTiers(role: SlideRole, mediaType: string, stageMin: n
   return (stageMin > 1024 || scale > 1) ? [320, 1024, 0] : [320, 1024]
 }
 
+export type OriginalBarState = 'hidden' | 'zoom' | 'loading' | 'derived'
+
+export function derivedFormat(path: string): string {
+  const i = path.lastIndexOf('.')
+  return i >= 0 ? path.slice(i + 1).toUpperCase() : ''
+}
+
+function isDerivedFormat(path: string): boolean {
+  const format = derivedFormat(path)
+  return format === 'HEIC' || format === 'HEIF' || format === 'CR2'
+}
+
+/**
+ * 查看器置顶横条状态：
+ * - 未加载原图档：提示可放大查看原图（所有图片格式通用）。
+ * - 原图档加载中：显示加载提示。
+ * - 原图档已加载：JPG/PNG 等显示的是原始文件，隐藏横条；
+ *   HEIC/HEIF/CR2 显示的是派生 JPEG，提示格式原因。
+ */
+export function originalBarState(opts: {
+  path: string
+  mediaType: string
+  isCurrent: boolean
+  editing: boolean
+  tier0Loaded: boolean
+  tier0Loading: boolean
+}): OriginalBarState {
+  if (!opts.isCurrent || opts.editing || opts.mediaType === 'video') return 'hidden'
+  if (opts.tier0Loading) return 'loading'
+  if (opts.tier0Loaded) return isDerivedFormat(opts.path) ? 'derived' : 'hidden'
+  return 'zoom'
+}
+
+export function originalBarText(state: OriginalBarState, path: string): string {
+  switch (state) {
+    case 'zoom': return '放大查看原图'
+    case 'loading': return '正在加载原图…'
+    case 'derived': return `由于格式(${derivedFormat(path)})原因无法直接加载原图`
+    default: return ''
+  }
+}
+
 /** 播放器页码：显示总数 total，而非已加载数。 */
 export function formatPageLabel(index: number, total: number): string {
   return `${index + 1}/${total}`

@@ -6,6 +6,7 @@ import (
 	"image/jpeg"
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 	"time"
 
@@ -176,5 +177,79 @@ func TestFailedGenerationKeepsOldCache(t *testing.T) {
 	}
 	if _, err := os.Stat(oldPath); err != nil {
 		t.Fatalf("失败后旧缓存被删除: %v", err)
+	}
+}
+
+func TestIsHEICPath(t *testing.T) {
+	cases := map[string]bool{
+		"a.heic": true, "a.HEIC": true, "dir/a.HeIf": true,
+		"a.jpg": false, "a.cr2": false, "a.heic.jpg": false, "heic": false,
+	}
+	for p, want := range cases {
+		if got := isHEICPath(p); got != want {
+			t.Errorf("isHEICPath(%q) = %v, want %v", p, got, want)
+		}
+	}
+}
+
+func TestGenerateFullSizeJPEGKeepsOriginalDimensions(t *testing.T) {
+	setupCache(t)
+	var buf bytes.Buffer
+	if err := jpeg.Encode(&buf, image.NewRGBA(image.Rect(0, 0, 1600, 900)), &jpeg.Options{Quality: 90}); err != nil {
+		t.Fatal(err)
+	}
+	src := filepath.Join(config.C.PhotosRoot, "source.jpg")
+	if err := os.WriteFile(src, buf.Bytes(), 0644); err != nil {
+		t.Fatal(err)
+	}
+	a := &db.Asset{Path: "source.jpg", MediaType: "image"}
+	out, err := GenerateFullSizeJPEG(a)
+	if err != nil {
+		t.Fatal(err)
+	}
+	f, err := os.Open(out)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer f.Close()
+	img, _, err := image.Decode(f)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := img.Bounds().Size(); got.X != 1600 || got.Y != 900 {
+		t.Fatalf("全尺寸派生图被缩放：got %dx%d, want 1600x900", got.X, got.Y)
+	}
+	if want := FullSizeCacheAbsPath(a); out != want {
+		t.Fatalf("缓存路径不一致：got %s, want %s", out, want)
+	}
+}
+
+func TestGenerateFullSizeJPEGCacheHitSurvivesSourceRemoval(t *testing.T) {
+	setupCache(t)
+	var buf bytes.Buffer
+	if err := jpeg.Encode(&buf, image.NewRGBA(image.Rect(0, 0, 800, 600)), nil); err != nil {
+		t.Fatal(err)
+	}
+	src := filepath.Join(config.C.PhotosRoot, "source.jpg")
+	if err := os.WriteFile(src, buf.Bytes(), 0644); err != nil {
+		t.Fatal(err)
+	}
+	a := &db.Asset{Path: "source.jpg", MediaType: "image"}
+	if _, err := GenerateFullSizeJPEG(a); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Remove(src); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := GenerateFullSizeJPEG(a); err != nil {
+		t.Fatalf("缓存命中时不应再读源文件：%v", err)
+	}
+}
+
+func TestDecodeHEICMissingToolReturnsClearError(t *testing.T) {
+	t.Setenv("PATH", "")
+	_, err := decodeHEIC(filepath.Join(t.TempDir(), "x.heic"))
+	if err == nil || !strings.Contains(err.Error(), "heif-convert") {
+		t.Fatalf("缺少 heif-convert 时应返回明确错误，got %v", err)
 	}
 }

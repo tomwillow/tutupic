@@ -201,6 +201,8 @@ input, select { font: inherit; border: 1px solid var(--border); border-radius: 8
 .notice { position: absolute; top: 56px; left: 50%; transform: translateX(-50%); background: rgba(0,0,0,.75); color: #fff; padding: 8px 16px; border-radius: 20px; font-size: 13px; z-index: 3; }
 .notice.error { background: #c0392b; cursor: pointer; }
 .notice.bottom { top: auto; bottom: 64px; }
+.original-bar { position: absolute; top: 56px; left: 50%; transform: translateX(-50%); max-width: calc(100% - 32px); padding: 8px 16px; border-radius: 20px; background: rgba(0,0,0,.75); color: #fff; font-size: 13px; line-height: 1.4; text-align: center; z-index: 4; pointer-events: none; }
+.original-bar.derived { background: rgba(0,0,0,.88); }
 .vtop, .vbottom { display: flex; align-items: center; gap: 10px; padding: 10px 14px; z-index: 2; min-height: 52px; }
 .viewer.immersive .vtop, .viewer.immersive .vbottom { opacity: 0; transition: opacity .2s; pointer-events: none; }
 .viewer.immersive .vtop:focus-within, .viewer.immersive .vbottom:focus-within { opacity: 1; pointer-events: auto; }

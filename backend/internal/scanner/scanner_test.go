@@ -8,6 +8,7 @@ import (
 	"os"
 	"path/filepath"
 	"testing"
+	"time"
 
 	"tutupic/internal/db"
 )
@@ -179,4 +180,85 @@ func TestBuildAssetUnsupportedFormatNoError(t *testing.T) {
 		t.Fatalf("无法解析格式的图片不应报错: %v", err)
 	}
 	var _ *db.Asset = a
+}
+
+func TestParseExiftoolJSONKeepsGroupPrefixAndDropsSourceFile(t *testing.T) {
+	data := []byte(`[{"SourceFile":"/data/photos/a.heic","ExifIFD:DateTimeOriginal":"2024:09:13 10:15:04","ExifIFD:CreateDate":"2024:09:13 10:15:04","IFD0:Make":"Xiaomi","IFD0:Model":"2211133C"}]`)
+	fields, err := parseExiftoolJSON(data)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, ok := fields["SourceFile"]; ok {
+		t.Fatal("SourceFile 不应写入 exif_json")
+	}
+	if got := fields["ExifIFD:DateTimeOriginal"]; got != "2024:09:13 10:15:04" {
+		t.Fatalf("group 前缀必须保留，got %v", got)
+	}
+	if got := fields["IFD0:Make"]; got != "Xiaomi" {
+		t.Fatalf("IFD0:Make = %v", got)
+	}
+}
+
+func TestPickTakenAtFallbackChain(t *testing.T) {
+	mtime := int64(1700000000)
+	want := time.Date(2024, 9, 13, 10, 15, 4, 0, time.UTC).Unix()
+	cases := []struct {
+		name   string
+		fields map[string]interface{}
+		want   int64
+	}{
+		{"DateTimeOriginal 优先", map[string]interface{}{"ExifIFD:DateTimeOriginal": "2024:09:13 10:15:04", "ExifIFD:CreateDate": "2020:01:01 00:00:00"}, want},
+		{"缺失时 CreateDate 兜底", map[string]interface{}{"ExifIFD:CreateDate": "2024:09:13 10:15:04"}, want},
+		{"DTO 非法时 CreateDate 兜底", map[string]interface{}{"ExifIFD:DateTimeOriginal": "bad", "ExifIFD:CreateDate": "2024:09:13 10:15:04"}, want},
+		{"都缺失回退 mtime", map[string]interface{}{}, mtime},
+		{"都非法回退 mtime", map[string]interface{}{"ExifIFD:DateTimeOriginal": "bad", "ExifIFD:CreateDate": "bad"}, mtime},
+	}
+	for _, c := range cases {
+		t.Run(c.name, func(t *testing.T) {
+			if got := pickTakenAt(c.fields, mtime); got != c.want {
+				t.Fatalf("pickTakenAt = %d, want %d", got, c.want)
+			}
+		})
+	}
+}
+
+func TestApplyHEICExifDimsPrefersMainImageSize(t *testing.T) {
+	a := &db.Asset{Width: 512, Height: 512}
+	applyHEICExifDims(a, map[string]interface{}{
+		"IFD0:ImageWidth":  float64(3072),
+		"File:ImageWidth":  float64(3072),
+		"IFD0:ImageHeight": float64(4096),
+		"File:ImageHeight": float64(4096),
+	})
+	if a.Width != 3072 || a.Height != 4096 {
+		t.Fatalf("exiftool 主图尺寸应覆盖 ispe 缩略图尺寸：got %d/%d", a.Width, a.Height)
+	}
+}
+
+func TestApplyHEICExifDimsKeepsFallbackWhenMissing(t *testing.T) {
+	a := &db.Asset{Width: 512, Height: 512}
+	applyHEICExifDims(a, map[string]interface{}{})
+	if a.Width != 512 || a.Height != 512 {
+		t.Fatalf("字段缺失时应保留 ispe 兜底尺寸：got %d/%d", a.Width, a.Height)
+	}
+}
+
+func TestBuildAssetHEICExiftoolUnavailableFallsBackToMtime(t *testing.T) {
+	t.Setenv("PATH", "")
+	dir := t.TempDir()
+	p := filepath.Join(dir, "photo.heic")
+	if err := os.WriteFile(p, []byte("fake heic bytes"), 0644); err != nil {
+		t.Fatal(err)
+	}
+	info, err := os.Stat(p)
+	if err != nil {
+		t.Fatal(err)
+	}
+	a, err := BuildAsset("photo.heic", p, info, ".heic")
+	if err != nil {
+		t.Fatalf("exiftool 不可用不应阻塞扫描：%v", err)
+	}
+	if a.TakenAt != info.ModTime().Unix() {
+		t.Fatalf("taken_at 应回退 mtime：got %d, want %d", a.TakenAt, info.ModTime().Unix())
+	}
 }

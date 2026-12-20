@@ -164,6 +164,11 @@ func BuildAsset(rel, abs string, info os.FileInfo, ext string) (*db.Asset, error
 			return nil
 		}))
 	}
+	// HEIC 的 EXIF 嵌在 ISOBMFF 的 meta/item 里，goexif 解不开；
+	// 用镜像自带的 exiftool 读取，修复 taken_at 回退 mtime 导致的时间线分组偏差。
+	if isHeif(ext) {
+		a.TakenAt, exifJSON = readHEICExif(abs, a.TakenAt)
+	}
 
 	// 尺寸：视频跳过；图片优先读文件头（image.DecodeConfig，代价极小），
 	// 失败（HEIC 等无 Go 解码器的格式）回退 EXIF 像素尺寸 tag；
@@ -175,6 +180,7 @@ func BuildAsset(rel, abs string, info os.FileInfo, ext string) (*db.Asset, error
 			a.Width, a.Height = dcrawDims(abs)
 		} else if isHeif(ext) {
 			a.Width, a.Height = heicDims(abs)
+			applyHEICExifDims(a, exifJSON)
 		} else if x != nil {
 			if t, err := x.Get(exif.PixelXDimension); err == nil {
 				if v, err := t.Int(0); err == nil {
@@ -253,6 +259,83 @@ func parseDcrawDims(out string) (int, int) {
 
 func isHeif(ext string) bool {
 	return ext == ".heic" || ext == ".heif"
+}
+
+// applyHEICExifDims 优先采用 exiftool 读到的主图尺寸。
+// HEIC 的 ispe 可能先命中内嵌缩略图（如 512x512），不能代表主图分辨率。
+func applyHEICExifDims(a *db.Asset, fields map[string]interface{}) {
+	if w, ok := intField(fields, "IFD0:ImageWidth", "File:ImageWidth"); ok {
+		a.Width = w
+	}
+	if h, ok := intField(fields, "IFD0:ImageHeight", "File:ImageHeight"); ok {
+		a.Height = h
+	}
+}
+
+func intField(fields map[string]interface{}, keys ...string) (int, bool) {
+	for _, k := range keys {
+		switch v := fields[k].(type) {
+		case float64:
+			if v > 0 && v == float64(int(v)) {
+				return int(v), true
+			}
+		case string:
+			if n, err := strconv.Atoi(v); err == nil && n > 0 {
+				return n, true
+			}
+		case int:
+			if v > 0 {
+				return v, true
+			}
+		}
+	}
+	return 0, false
+}
+
+// readHEICExif 用 exiftool 读取 HEIC 的完整 EXIF JSON，并返回 taken_at。
+// 工具缺失、命令失败或输出异常时静默回退 mtime，不阻塞索引。
+func readHEICExif(abs string, mtime int64) (int64, map[string]interface{}) {
+	fallback := map[string]interface{}{}
+	if _, err := exec.LookPath("exiftool"); err != nil {
+		return mtime, fallback
+	}
+	out, err := exec.Command("exiftool", "-j", "-a", "-G1", abs).Output()
+	if err != nil {
+		return mtime, fallback
+	}
+	fields, err := parseExiftoolJSON(out)
+	if err != nil {
+		return mtime, fallback
+	}
+	return pickTakenAt(fields, mtime), fields
+}
+
+// parseExiftoolJSON 解析 exiftool -j 的数组输出，保留 group 前缀并剔除本机路径字段。
+func parseExiftoolJSON(data []byte) (map[string]interface{}, error) {
+	var rows []map[string]interface{}
+	if err := json.Unmarshal(data, &rows); err != nil {
+		return nil, err
+	}
+	if len(rows) == 0 {
+		return map[string]interface{}{}, nil
+	}
+	delete(rows[0], "SourceFile")
+	return rows[0], nil
+}
+
+// pickTakenAt 按 DateTimeOriginal → CreateDate → mtime 的顺序取拍摄时间。
+// EXIF 时间没有时区，沿用 goexif 的 UTC 解析口径，保证 JPG 与 HEIC 分组一致。
+func pickTakenAt(fields map[string]interface{}, mtime int64) int64 {
+	for _, key := range []string{"ExifIFD:DateTimeOriginal", "DateTimeOriginal", "ExifIFD:CreateDate", "CreateDate"} {
+		v, ok := fields[key].(string)
+		if !ok || v == "" {
+			continue
+		}
+		if t, err := time.Parse("2006:01:02 15:04:05", v); err == nil {
+			return t.Unix()
+		}
+	}
+	return mtime
 }
 
 // heicDims 读 HEIC/HEIF 文件并解析 ISOBMFF 容器里的 ispe 属性盒拿宽高。

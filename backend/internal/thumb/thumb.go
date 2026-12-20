@@ -31,6 +31,7 @@ const (
 	blackPixelRatio = 0.98
 	frameWidth      = 64
 	frameHeight     = 36
+	fullSize        = -1 // original() 使用的全尺寸派生图缓存档位
 )
 
 var (
@@ -143,6 +144,9 @@ func cleanupOldCaches(hash string, current map[string]bool) {
 		if entry.IsDir() || !strings.HasSuffix(entry.Name(), ".jpg") {
 			continue
 		}
+		if strings.HasSuffix(entry.Name(), "_-1.jpg") {
+			continue // 全尺寸派生图由 original() 按需管理，不随普通缩略图清理
+		}
 		path := filepath.Join(cacheDir(hash), entry.Name())
 		if !current[path] {
 			_ = os.Remove(path)
@@ -159,6 +163,10 @@ func cleanupOldCaches(hash string, current map[string]bool) {
 }
 
 func writeJPEG(path string, img image.Image) error {
+	return writeJPEGQuality(path, img, 82)
+}
+
+func writeJPEGQuality(path string, img image.Image, quality int) error {
 	if err := os.MkdirAll(filepath.Dir(path), 0755); err != nil {
 		return err
 	}
@@ -168,7 +176,7 @@ func writeJPEG(path string, img image.Image) error {
 	}
 	tmp := f.Name()
 	defer os.Remove(tmp)
-	if err := jpeg.Encode(f, img, &jpeg.Options{Quality: 82}); err != nil {
+	if err := jpeg.Encode(f, img, &jpeg.Options{Quality: quality}); err != nil {
 		f.Close()
 		return err
 	}
@@ -182,6 +190,9 @@ func writeJPEG(path string, img image.Image) error {
 func decode(abs, mediaType string) (image.Image, error) {
 	if mediaType == "cr2" {
 		return decodeCR2(abs)
+	}
+	if isHEICPath(abs) {
+		return decodeHEIC(abs)
 	}
 	f, err := os.Open(abs)
 	if err != nil {
@@ -232,6 +243,93 @@ func resize(img image.Image, size int) image.Image {
 	dst := image.NewRGBA(image.Rect(0, 0, nw, nh))
 	draw.ApproxBiLinear.Scale(dst, dst.Bounds(), img, b, draw.Over, nil)
 	return dst
+}
+
+func isHEICPath(path string) bool {
+	ext := strings.ToLower(filepath.Ext(path))
+	return ext == ".heic" || ext == ".heif"
+}
+
+// decodeHEIC 用 libheif 的 heif-convert 转成高质量 JPEG 再解码。
+func decodeHEIC(abs string) (image.Image, error) {
+	if _, err := exec.LookPath("heif-convert"); err != nil {
+		return nil, fmt.Errorf("HEIC 需要 heif-convert，请先安装 libheif-tools: %w", err)
+	}
+	f, err := os.CreateTemp("", "tutupic-heic-*.jpg")
+	if err != nil {
+		return nil, err
+	}
+	tmp := f.Name()
+	f.Close()
+	defer os.Remove(tmp)
+	cmd := exec.Command("heif-convert", "-q", "90", abs, tmp)
+	if out, err := cmd.CombinedOutput(); err != nil {
+		return nil, fmt.Errorf("heif-convert 失败: %w %s", err, strings.TrimSpace(string(out)))
+	}
+	in, err := os.Open(tmp)
+	if err != nil {
+		return nil, err
+	}
+	defer in.Close()
+	img, _, err := image.Decode(in)
+	if err != nil {
+		return nil, fmt.Errorf("heif-convert 输出解码失败: %w", err)
+	}
+	return img, nil
+}
+
+// FullSizeCacheAbsPath 定位原图尺寸的派生 JPEG 缓存。
+func FullSizeCacheAbsPath(a *db.Asset) string {
+	if a == nil {
+		return ""
+	}
+	hash, err := hashPath(a.Path)
+	if err != nil {
+		return ""
+	}
+	return cachePath(hash, fingerprint(a), fullSize)
+}
+
+// GenerateFullSizeJPEG 生成严格保持原图像素尺寸的派生 JPEG，供查看器放大使用。
+// 与普通缩略图共用指纹缓存，但不参与 ThumbSizes，也不被普通缩略图清理。
+func GenerateFullSizeJPEG(a *db.Asset) (string, error) {
+	if out := FullSizeCacheAbsPath(a); out != "" {
+		if info, err := os.Stat(out); err == nil && info.Size() > 0 {
+			return out, nil
+		}
+	}
+	if err := Refresh(a); err != nil {
+		return "", err
+	}
+	lock := pathLock(a.Path)
+	lock.Lock()
+	defer lock.Unlock()
+
+	hash, err := hashPath(a.Path)
+	if err != nil {
+		return "", err
+	}
+	out := cachePath(hash, fingerprint(a), fullSize)
+	if info, err := os.Stat(out); err == nil && info.Size() > 0 {
+		return out, nil
+	}
+	abs := filepath.Join(config.C.PhotosRoot, filepath.FromSlash(a.Path))
+	var img image.Image
+	switch {
+	case a.MediaType == "cr2":
+		img, err = decodeCR2(abs)
+	case isHEICPath(abs):
+		img, err = decodeHEIC(abs)
+	default:
+		img, err = decode(abs, a.MediaType)
+	}
+	if err != nil {
+		return "", err
+	}
+	if err := writeJPEGQuality(out, img, 90); err != nil {
+		return "", err
+	}
+	return out, nil
 }
 
 // IsCR2ToolAvailable 检查 CR2 转码工具是否就绪。
