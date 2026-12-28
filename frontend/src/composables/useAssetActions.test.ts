@@ -30,7 +30,7 @@ describe('deleteWithProgress 分批删除', () => {
     expect(r.error).toBeNull()
     expect(r.remaining).toBe(0)
     expect(r.remaining_paths).toEqual([])
-    expect(updates.length).toBe(4) // 初始 0 + 3 批
+    expect(updates.length).toBeGreaterThanOrEqual(4) // 初始 + 3 批（定时器可能额外刷新）
     expect(updates[0].processed).toBe(0)
     expect(updates[2].processed).toBe(40)
     const last = updates[updates.length - 1]
@@ -65,6 +65,36 @@ describe('deleteWithProgress 分批删除', () => {
     expect(r.outcome.moved_to_trash).toBe(20)
     expect(r.remaining).toBe(25)
     expect(r.remaining_paths).toEqual(paths.slice(20)) // 失败批次也未完成，需保留
+  })
+
+  it('批次等待期间实时刷新逝去时间，结束后清理定时器', async () => {
+    vi.useFakeTimers()
+    try {
+      const paths = Array.from({ length: 40 }, (_, i) => `p${i}.jpg`)
+      let resolveFirst!: (v: ReturnType<typeof okResult>) => void
+      vi.spyOn(api, 'deleteAssets')
+        .mockImplementationOnce(ps => new Promise(res => { resolveFirst = () => res(okResult(ps.length)) }))
+        .mockResolvedValueOnce(okResult(20))
+      const updates: DeleteProgress[] = []
+      const run = deleteWithProgress(paths, { onProgress: p => updates.push({ ...p }) })
+
+      await vi.advanceTimersByTimeAsync(0)
+      vi.advanceTimersByTime(1000)
+      expect(updates.length).toBeGreaterThanOrEqual(4)
+      expect(updates[updates.length - 1].processed).toBe(0)
+      expect(updates[updates.length - 1].elapsed).toBeGreaterThanOrEqual(0.99)
+
+      resolveFirst(okResult(20))
+      await vi.advanceTimersByTimeAsync(1)
+      expect(updates.some(u => u.processed === 20)).toBe(true)
+      await run
+
+      const count = updates.length
+      vi.advanceTimersByTime(2000)
+      expect(updates.length).toBe(count) // 定时器已清理
+    } finally {
+      vi.useRealTimers()
+    }
   })
 
   it('汇总后端单条失败路径', async () => {

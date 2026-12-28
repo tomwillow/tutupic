@@ -13,6 +13,8 @@ export function setLastMoveTarget(p: string) { lastMoveTarget.value = p }
 
 /** 每批调用 /api/delete 的路径数：响应快、进度实时，且完全复用同一后端删除函数。 */
 export const DELETE_BATCH_SIZE = 20
+/** 进度刷新间隔：批次可能耗时数十秒，逝去时间不能等批次返回才更新。 */
+export const DELETE_PROGRESS_TICK_MS = 250
 
 /** 全局删除进度状态：所有删除入口共用 App.vue 中的一个进度对话框。 */
 export const deleteProgress = ref<DeleteProgress | null>(null)
@@ -66,24 +68,29 @@ export async function deleteWithProgress(
   }
   emit()
 
-  for (let i = 0; i < total; i += DELETE_BATCH_SIZE) {
-    if (opts.shouldStop?.()) {
-      stopped = true
-      break
+  const timer = opts.onProgress ? setInterval(emit, DELETE_PROGRESS_TICK_MS) : null
+  try {
+    for (let i = 0; i < total; i += DELETE_BATCH_SIZE) {
+      if (opts.shouldStop?.()) {
+        stopped = true
+        break
+      }
+      const batch = paths.slice(i, i + DELETE_BATCH_SIZE)
+      try {
+        const r = await api.deleteAssets(batch)
+        outcome.moved_to_trash += r.moved_to_trash || 0
+        outcome.succeeded += r.succeeded || 0
+        outcome.failed += r.failed || 0
+        outcome.failed_paths.push(...(r.failed_paths || []))
+      } catch (e) {
+        error = e instanceof Error ? e.message : String(e)
+        break
+      }
+      processed += batch.length
+      emit()
     }
-    const batch = paths.slice(i, i + DELETE_BATCH_SIZE)
-    try {
-      const r = await api.deleteAssets(batch)
-      outcome.moved_to_trash += r.moved_to_trash || 0
-      outcome.succeeded += r.succeeded || 0
-      outcome.failed += r.failed || 0
-      outcome.failed_paths.push(...(r.failed_paths || []))
-    } catch (e) {
-      error = e instanceof Error ? e.message : String(e)
-      break
-    }
-    processed += batch.length
-    emit()
+  } finally {
+    if (timer !== null) clearInterval(timer)
   }
   return { outcome, stopped, error, remaining: total - processed, remaining_paths: paths.slice(processed) }
 }
