@@ -1,4 +1,6 @@
 // 统一 API 封装。开发时 Vite 代理 /api 到服务器，生产同源。
+import type { DuplicateCleanResult, DuplicateKeepPolicy, DuplicateProgress } from './duplicate'
+
 const BASE = ''
 
 export interface Asset {
@@ -30,9 +32,9 @@ export const api = {
   files: (path = '') => req<{ path: string; dirs?: { name: string; path: string }[]; files?: any[] }>(`/api/files?path=${encodeURIComponent(path)}`),
   detail: (path: string) => req<any>(`/api/detail?path=${encodeURIComponent(path)}`),
   stats: () => req<Record<string, number>>('/api/stats'),
-  settings: () => req<{ auto_exit_select_mode: boolean }>('/api/settings'),
-  setSettings: (patch: { auto_exit_select_mode?: boolean }) =>
-    req<{ auto_exit_select_mode: boolean }>('/api/settings', {
+  settings: () => req<{ auto_exit_select_mode: boolean; duplicate_default_keep: DuplicateKeepPolicy }>('/api/settings'),
+  setSettings: (patch: { auto_exit_select_mode?: boolean; duplicate_default_keep?: DuplicateKeepPolicy }) =>
+    req<{ auto_exit_select_mode: boolean; duplicate_default_keep: DuplicateKeepPolicy }>('/api/settings', {
       method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(patch),
     }),
   promoteTasks: (paths: string[]) =>
@@ -75,6 +77,21 @@ export const api = {
   trash: () => req<{ items: any[] }>('/api/trash'),
   restore: (names: string[]) => req<{ restored: number; renamed: { from: string; to: string }[] }>('/api/trash/restore', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ names }) }),
   purge: () => req<{ purged: number }>('/api/trash/purge', { method: 'POST' }),
+
+  duplicateScan: (paths: string[]) =>
+    req<{ scan_id: string; total: number }>('/api/duplicates/scan', {
+      method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ paths }),
+    }),
+  duplicateProgress: (scanId: string) =>
+    req<DuplicateProgress>(`/api/duplicates/progress?scan_id=${encodeURIComponent(scanId)}`),
+  duplicateCancel: (scanId: string) =>
+    req<{ ok: boolean }>('/api/duplicates/cancel', {
+      method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ scan_id: scanId }),
+    }),
+  duplicateClean: (keep: string[]) =>
+    req<DuplicateCleanResult>('/api/duplicates/clean', {
+      method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ keep }),
+    }),
 }
 
 export function originalUrl(path: string) { return `/api/original?path=${encodeURIComponent(path)}` }

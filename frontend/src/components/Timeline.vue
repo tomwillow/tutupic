@@ -204,7 +204,14 @@ function onRenameDone(r: { oldPath: string; newPath: string; isDir: boolean }) {
   finishAction('rename', r.newPath)
 }
 
-defineExpose({ openMove, doDelete, openRename, removePaths, loadMoreForViewer })
+/** 重复文件清理后：就地移除已入回收站的项，并按开关收尾选择模式。 */
+function afterDuplicateClean(paths: string[]) {
+  if (!paths.length) return
+  removePaths(paths)
+  finishAction('delete')
+}
+
+defineExpose({ openMove, doDelete, openRename, removePaths, loadMoreForViewer, selectedPaths: () => [...selected.value], afterDuplicateClean })
 
 // 高亮定位：查看器返回后滚动到当前图片；重命名后用内部 highlight 滚到新路径
 const renameHighlight = ref('')

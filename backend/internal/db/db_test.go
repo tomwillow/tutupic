@@ -1,6 +1,7 @@
 package db
 
 import (
+	"database/sql"
 	"fmt"
 	"path/filepath"
 	"testing"
@@ -143,5 +144,84 @@ func TestSettingGetSet(t *testing.T) {
 	_ = DB.QueryRow(`SELECT COUNT(*) FROM settings WHERE key='auto_exit_select_mode'`).Scan(&n)
 	if n != 1 {
 		t.Fatalf("upsert 不应新增行: got %d", n)
+	}
+}
+
+// hash 缓存必须随 UpsertAsset 落库并在冲突更新时同步，否则扫描器每次都会把缓存冲掉。
+func TestUpsertAssetPersistsHashAndMtimeNS(t *testing.T) {
+	openTestDB(t)
+	a := &Asset{Path: "a.jpg", SHA256: "h1", MtimeNS: 1000, SizeBytes: 100}
+	if err := UpsertAsset(a); err != nil {
+		t.Fatalf("UpsertAsset: %v", err)
+	}
+	got, err := GetByPath("a.jpg")
+	if err != nil || got.SHA256 != "h1" || got.MtimeNS != 1000 {
+		t.Fatalf("首次入库: got sha=%s mtime_ns=%d err=%v, want h1/1000", got.SHA256, got.MtimeNS, err)
+	}
+	// 冲突更新时必须同步 sha256 与 mtime_ns
+	a = &Asset{Path: "a.jpg", SHA256: "h2", MtimeNS: 2000, SizeBytes: 100}
+	if err := UpsertAsset(a); err != nil {
+		t.Fatalf("UpsertAsset update: %v", err)
+	}
+	got, err = GetByPath("a.jpg")
+	if err != nil || got.SHA256 != "h2" || got.MtimeNS != 2000 {
+		t.Fatalf("冲突更新: got sha=%s mtime_ns=%d err=%v, want h2/2000", got.SHA256, got.MtimeNS, err)
+	}
+}
+
+// 旧库 assets 表没有 mtime_ns 列，Open 迁移必须补列且不破坏既有数据。
+func TestMigrateAddsMtimeNSToLegacyDB(t *testing.T) {
+	p := filepath.Join(t.TempDir(), "legacy.db")
+	raw, err := sql.Open("sqlite3", p)
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, err = raw.Exec(`CREATE TABLE assets (
+		id INTEGER PRIMARY KEY AUTOINCREMENT,
+		path TEXT NOT NULL UNIQUE,
+		sha256 TEXT NOT NULL DEFAULT '',
+		taken_at INTEGER NOT NULL DEFAULT 0,
+		mtime INTEGER NOT NULL DEFAULT 0,
+		width INTEGER NOT NULL DEFAULT 0,
+		height INTEGER NOT NULL DEFAULT 0,
+		media_type TEXT NOT NULL DEFAULT '',
+		size_bytes INTEGER NOT NULL DEFAULT 0,
+		exif_json TEXT NOT NULL DEFAULT '{}',
+		thumb_status INTEGER NOT NULL DEFAULT 0,
+		indexed_at INTEGER NOT NULL DEFAULT 0
+	)`)
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, _ = raw.Exec(`INSERT INTO assets(path) VALUES('old.jpg')`)
+	raw.Close()
+
+	if err := Open(p); err != nil {
+		t.Fatalf("Open 旧库迁移失败: %v", err)
+	}
+	got, err := GetByPath("old.jpg")
+	if err != nil || got.MtimeNS != 0 {
+		t.Fatalf("旧行应可读且 mtime_ns=0: got %+v err=%v", got, err)
+	}
+	if err := UpsertAsset(&Asset{Path: "old.jpg", SHA256: "h", MtimeNS: 987654321, SizeBytes: 10}); err != nil {
+		t.Fatalf("迁移后 UpsertAsset: %v", err)
+	}
+	got, _ = GetByPath("old.jpg")
+	if got.SHA256 != "h" || got.MtimeNS != 987654321 {
+		t.Fatalf("迁移后 hash/mtime_ns 写入失败: got %+v", got)
+	}
+}
+
+func TestSetAssetHash(t *testing.T) {
+	openTestDB(t)
+	if err := UpsertAsset(&Asset{Path: "a.jpg", SizeBytes: 10}); err != nil {
+		t.Fatalf("UpsertAsset: %v", err)
+	}
+	if err := SetAssetHash("a.jpg", "abc123", 424242); err != nil {
+		t.Fatalf("SetAssetHash: %v", err)
+	}
+	got, err := GetByPath("a.jpg")
+	if err != nil || got.SHA256 != "abc123" || got.MtimeNS != 424242 {
+		t.Fatalf("SetAssetHash 结果: got %+v err=%v", got, err)
 	}
 }

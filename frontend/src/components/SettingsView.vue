@@ -3,7 +3,8 @@
 // 原「索引状态」对话框内容搬到本页的状态二级页，不再用顶栏弹窗。
 import { ref, onMounted, computed } from 'vue'
 import { api } from '../api'
-import { getAutoExitSelectMode, setAutoExitSelectMode } from '../composables/useSettings'
+import { getAutoExitSelectMode, setAutoExitSelectMode, getDupDefaultKeep, setDupDefaultKeep } from '../composables/useSettings'
+import type { DuplicateKeepPolicy } from '../duplicate'
 
 const emit = defineEmits<{ back: [] }>()
 
@@ -11,6 +12,7 @@ const emit = defineEmits<{ back: [] }>()
 const view = ref<'main' | 'status'>('main')
 const stats = ref<Record<string, number>>({})
 const autoExit = ref(getAutoExitSelectMode())
+const dupKeep = ref<DuplicateKeepPolicy>(getDupDefaultKeep())
 
 async function loadStats() {
   try { stats.value = await api.stats() } catch { /* 忽略 */ }
@@ -22,6 +24,11 @@ async function onToggle(e: Event) {
   const v = (e.target as HTMLInputElement).checked
   await setAutoExitSelectMode(v)
   autoExit.value = getAutoExitSelectMode()
+}
+
+async function onDupKeep(v: DuplicateKeepPolicy) {
+  await setDupDefaultKeep(v)
+  dupKeep.value = getDupDefaultKeep()
 }
 
 const statsRows = computed(() => [
@@ -51,6 +58,18 @@ const statsRows = computed(() => [
           </span>
           <input type="checkbox" class="sv-switch" :checked="autoExit" @change="onToggle" />
         </label>
+        <div class="sv-row sv-policy">
+          <span class="sv-row-main">
+            <span class="sv-row-title">重复文件清理默认保留策略</span>
+            <span class="sv-row-desc">打开重复文件处理页时，默认选中哪一侧的文件</span>
+          </span>
+          <span class="sv-policy-choices">
+            <label><input type="radio" name="dup-keep" value="original" :checked="dupKeep === 'original'"
+                          @change="onDupKeep('original')" />原选中</label>
+            <label><input type="radio" name="dup-keep" value="other" :checked="dupKeep === 'other'"
+                          @change="onDupKeep('other')" />其他位置</label>
+          </span>
+        </div>
       </div>
 
       <div class="sv-group">
@@ -87,6 +106,9 @@ const statsRows = computed(() => [
 .sv-row-title { font-size: 15px; color: var(--text); }
 .sv-row-desc { font-size: 13px; color: var(--muted); line-height: 1.5; }
 .sv-switch { width: 44px; height: 24px; flex: none; accent-color: var(--accent); cursor: pointer; }
+.sv-policy-choices { display: flex; gap: 12px; flex: none; font-size: 13px; }
+.sv-policy-choices label { display: flex; align-items: center; gap: 4px; cursor: pointer; white-space: nowrap; }
+.sv-policy-choices input { accent-color: var(--accent); }
 .sv-link { border: 0; background: transparent; cursor: pointer; font: inherit; }
 .sv-link:hover { background: rgba(127,127,127,.06); }
 .sv-chevron { font-size: 22px; color: var(--muted); }

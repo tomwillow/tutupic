@@ -124,6 +124,7 @@ func BuildAsset(rel, abs string, info os.FileInfo, ext string) (*db.Asset, error
 	a := &db.Asset{
 		Path:      rel,
 		Mtime:     info.ModTime().Unix(),
+		MtimeNS:   info.ModTime().UnixNano(),
 		SizeBytes: info.Size(),
 		IndexedAt: time.Now().Unix(),
 		TakenAt:   info.ModTime().Unix(),
@@ -196,7 +197,47 @@ func BuildAsset(rel, abs string, info os.FileInfo, ext string) (*db.Asset, error
 	}
 	b, _ := json.Marshal(exifJSON)
 	a.ExifJSON = string(b)
+	// hash 缓存：常规扫描不预回填全库 hash（避免启动时读满 293GiB）；
+	// 指纹未变则沿用已有 hash，指纹变化则清空旧 hash 等待按需重算。
+	if db.DB != nil {
+		if old, err := db.GetByPath(rel); err == nil {
+			if !NeedsRehash(old.SHA256, old.MtimeNS, old.SizeBytes, a.MtimeNS, a.SizeBytes) {
+				a.SHA256 = old.SHA256
+			}
+		}
+	}
 	return a, nil
+}
+
+// NeedsRehash 判断 DB 缓存的 sha256 是否已失效。
+// (mtime_ns, size_bytes) 只是缓存失效判据，绝不能当作重复判据。
+func NeedsRehash(cachedSHA string, cachedNS, cachedSize, curNS, curSize int64) bool {
+	return cachedSHA == "" || cachedNS != curNS || cachedSize != curSize
+}
+
+// EnsureHash 按需计算文件 SHA256 并写回 DB：
+// 指纹未变且已有 hash 时直接命中缓存，否则流式计算并回填，让后续重复扫描越来越快。
+func EnsureHash(rel, abs string) (string, error) {
+	fi, err := os.Stat(abs)
+	if err != nil {
+		return "", err
+	}
+	ns, size := fi.ModTime().UnixNano(), fi.Size()
+	if db.DB != nil {
+		if old, err := db.GetByPath(rel); err == nil {
+			if !NeedsRehash(old.SHA256, old.MtimeNS, old.SizeBytes, ns, size) {
+				return old.SHA256, nil
+			}
+		}
+	}
+	h, err := HashFile(abs)
+	if err != nil {
+		return "", err
+	}
+	if db.DB != nil {
+		_ = db.SetAssetHash(rel, h, ns)
+	}
+	return h, nil
 }
 
 // headerDims 只读文件头解析图片宽高（image.DecodeConfig 不解码像素数据，

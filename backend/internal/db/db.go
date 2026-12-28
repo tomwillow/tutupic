@@ -20,7 +20,7 @@ type Asset struct {
 	SHA256      string
 	TakenAt     int64  // EXIF 拍摄时间（unix秒），缺失时为 mtime
 	Mtime       int64
-	MtimeNS     int64 // 纳秒级修改时间，仅内存用于缩略图缓存指纹；不落库、不进 API（详情展示仍用秒级 Mtime）
+	MtimeNS     int64 // 纳秒级修改时间：落库用于 sha256 缓存失效判定，同时用于缩略图缓存指纹；不进 API
 	Width       int
 	Height      int
 	MediaType   string // image / video / cr2
@@ -53,6 +53,7 @@ func migrate() error {
 			sha256 TEXT NOT NULL DEFAULT '',
 			taken_at INTEGER NOT NULL DEFAULT 0,
 			mtime INTEGER NOT NULL DEFAULT 0,
+			mtime_ns INTEGER NOT NULL DEFAULT 0,
 			width INTEGER NOT NULL DEFAULT 0,
 			height INTEGER NOT NULL DEFAULT 0,
 			media_type TEXT NOT NULL DEFAULT '',
@@ -83,21 +84,53 @@ func migrate() error {
 			return fmt.Errorf("migrate: %w", err)
 		}
 	}
+	// 旧库补列：CREATE TABLE IF NOT EXISTS 不会给已存在的表加字段。
+	rows, err := DB.Query(`PRAGMA table_info(assets)`)
+	if err != nil {
+		return fmt.Errorf("migrate: %w", err)
+	}
+	hasMtimeNS := false
+	for rows.Next() {
+		var cid int
+		var name, typ string
+		var notnull, pk int
+		var dflt sql.NullString
+		if err := rows.Scan(&cid, &name, &typ, &notnull, &dflt, &pk); err != nil {
+			rows.Close()
+			return fmt.Errorf("migrate: %w", err)
+		}
+		if name == "mtime_ns" {
+			hasMtimeNS = true
+		}
+	}
+	rows.Close()
+	if !hasMtimeNS {
+		if _, err := DB.Exec(`ALTER TABLE assets ADD COLUMN mtime_ns INTEGER NOT NULL DEFAULT 0`); err != nil {
+			return fmt.Errorf("migrate add mtime_ns: %w", err)
+		}
+	}
 	return nil
 }
 
 // UpsertAsset 插入或更新一条资产（扫描时用）。
 func UpsertAsset(a *Asset) error {
 	_, err := DB.Exec(`INSERT INTO assets
-		(path, sha256, taken_at, mtime, width, height, media_type, size_bytes, exif_json, thumb_status, indexed_at)
-		VALUES (?,?,?,?,?,?,?,?,?,?,?)
+		(path, sha256, taken_at, mtime, mtime_ns, width, height, media_type, size_bytes, exif_json, thumb_status, indexed_at)
+		VALUES (?,?,?,?,?,?,?,?,?,?,?,?)
 		ON CONFLICT(path) DO UPDATE SET
 			sha256=excluded.sha256, taken_at=excluded.taken_at, mtime=excluded.mtime,
+			mtime_ns=excluded.mtime_ns,
 			width=excluded.width, height=excluded.height, media_type=excluded.media_type,
 			size_bytes=excluded.size_bytes, exif_json=excluded.exif_json,
 			indexed_at=excluded.indexed_at`,
-		a.Path, a.SHA256, a.TakenAt, a.Mtime, a.Width, a.Height,
+		a.Path, a.SHA256, a.TakenAt, a.Mtime, a.MtimeNS, a.Width, a.Height,
 		a.MediaType, a.SizeBytes, a.ExifJSON, a.ThumbStatus, a.IndexedAt)
+	return err
+}
+
+// SetAssetHash 回填按需计算出的 sha256 与对应指纹，供后续扫描复用。
+func SetAssetHash(rel, hash string, mtimeNS int64) error {
+	_, err := DB.Exec(`UPDATE assets SET sha256=?, mtime_ns=? WHERE path=?`, hash, mtimeNS, rel)
 	return err
 }
 
@@ -134,9 +167,9 @@ func PathsUnderPrefix(prefix string) ([]string, error) {
 // GetByPath 按相对路径取资产。
 func GetByPath(rel string) (*Asset, error) {
 	a := &Asset{}
-	err := DB.QueryRow(`SELECT id,path,sha256,taken_at,mtime,width,height,media_type,size_bytes,exif_json,thumb_status,indexed_at
+	err := DB.QueryRow(`SELECT id,path,sha256,taken_at,mtime,mtime_ns,width,height,media_type,size_bytes,exif_json,thumb_status,indexed_at
 		FROM assets WHERE path=?`, rel).Scan(
-		&a.ID, &a.Path, &a.SHA256, &a.TakenAt, &a.Mtime, &a.Width, &a.Height,
+		&a.ID, &a.Path, &a.SHA256, &a.TakenAt, &a.Mtime, &a.MtimeNS, &a.Width, &a.Height,
 		&a.MediaType, &a.SizeBytes, &a.ExifJSON, &a.ThumbStatus, &a.IndexedAt)
 	if err != nil {
 		return nil, err
@@ -165,7 +198,7 @@ func TopCategories() ([]string, error) {
 
 // Timeline 按日期分组返回某大类下的资产（时间线视图）。
 func Timeline(category string, limit, offset int) ([]Asset, error) {
-	q := `SELECT id,path,sha256,taken_at,mtime,width,height,media_type,size_bytes,exif_json,thumb_status,indexed_at
+	q := `SELECT id,path,sha256,taken_at,mtime,mtime_ns,width,height,media_type,size_bytes,exif_json,thumb_status,indexed_at
 		FROM assets`
 	args := []interface{}{}
 	if category != "" && category != "全部" {
@@ -186,7 +219,7 @@ func scanAssets(rows *sql.Rows) ([]Asset, error) {
 	var out []Asset
 	for rows.Next() {
 		var a Asset
-		if err := rows.Scan(&a.ID, &a.Path, &a.SHA256, &a.TakenAt, &a.Mtime, &a.Width, &a.Height,
+		if err := rows.Scan(&a.ID, &a.Path, &a.SHA256, &a.TakenAt, &a.Mtime, &a.MtimeNS, &a.Width, &a.Height,
 			&a.MediaType, &a.SizeBytes, &a.ExifJSON, &a.ThumbStatus, &a.IndexedAt); err != nil {
 			return nil, err
 		}
@@ -388,6 +421,33 @@ func SetThumbStatus(id int64, status int) error {
 func SetThumbStatusByPath(path string, status int) error {
 	_, err := DB.Exec(`UPDATE assets SET thumb_status=? WHERE path=?`, status, path)
 	return err
+}
+
+// AssetsBySize 按大小取候选资产（查重剪枝用），顺序按 id 稳定。
+func AssetsBySize(size int64) ([]Asset, error) {
+	q := `SELECT id,path,sha256,taken_at,mtime,mtime_ns,width,height,media_type,size_bytes,exif_json,thumb_status,indexed_at
+		FROM assets WHERE size_bytes=? ORDER BY id ASC`
+	rows, err := DB.Query(q, size)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	return scanAssets(rows)
+}
+
+// AssetsByHash 按内容 hash 取同组资产，供清理时反查同内容副本。
+func AssetsByHash(hash string) ([]Asset, error) {
+	if hash == "" {
+		return nil, nil
+	}
+	q := `SELECT id,path,sha256,taken_at,mtime,mtime_ns,width,height,media_type,size_bytes,exif_json,thumb_status,indexed_at
+		FROM assets WHERE sha256=? ORDER BY id ASC`
+	rows, err := DB.Query(q, hash)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	return scanAssets(rows)
 }
 
 // IsExcludedPath 派生目录/回收站路径应从索引中排除。

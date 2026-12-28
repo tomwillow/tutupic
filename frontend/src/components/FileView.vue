@@ -167,7 +167,14 @@ async function doDelete() {
   finishAction('delete')
 }
 
-defineExpose({ openMove, doDelete, openRename, syncRemoved })
+/** 重复文件清理后：就地移除已入回收站的项，并按开关收尾选择模式。 */
+function afterDuplicateClean(paths: string[]) {
+  if (!paths.length) return
+  syncRemoved(paths)
+  finishAction('delete')
+}
+
+defineExpose({ openMove, doDelete, openRename, syncRemoved, selectedPaths: () => [...selected.value], afterDuplicateClean })
 
 // 外部（URL/popstate）改变目录时同步：与本视图当前目录不同才加载，避免回环重载。
 watch(() => props.dir, (d) => {

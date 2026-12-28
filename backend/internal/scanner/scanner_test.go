@@ -1,6 +1,8 @@
 package scanner
 
 import (
+	"crypto/sha256"
+	"encoding/hex"
 	"image"
 	"image/color"
 	"image/jpeg"
@@ -261,4 +263,107 @@ func TestBuildAssetHEICExiftoolUnavailableFallsBackToMtime(t *testing.T) {
 	if a.TakenAt != info.ModTime().Unix() {
 		t.Fatalf("taken_at 应回退 mtime：got %d, want %d", a.TakenAt, info.ModTime().Unix())
 	}
+}
+
+func TestNeedsRehash(t *testing.T) {
+	cases := []struct {
+		name                    string
+		cachedSHA               string
+		cachedNS, cachedSize    int64
+		curNS, curSize          int64
+		want                    bool
+	}{
+		{"缓存为空", "", 1000, 10, 1000, 10, true},
+		{"指纹一致", "h1", 1000, 10, 1000, 10, false},
+		{"同秒但纳秒不同", "h1", 1000, 10, 1000 + 123456, 10, true},
+		{"大小不同", "h1", 1000, 10, 1000, 11, true},
+		{"纳秒为0的旧库行", "h1", 0, 10, 1700000000000000000, 10, true},
+	}
+	for _, c := range cases {
+		t.Run(c.name, func(t *testing.T) {
+			if got := NeedsRehash(c.cachedSHA, c.cachedNS, c.cachedSize, c.curNS, c.curSize); got != c.want {
+				t.Fatalf("NeedsRehash = %v, want %v", got, c.want)
+			}
+		})
+	}
+}
+
+// BuildAsset 不在常规扫描里预回填全库 hash；但指纹未变时必须沿用已有 hash，
+// 指纹变化时清空旧 hash，EnsureHash 按需计算并写回 DB。
+func TestBuildAssetHashCacheAndEnsureHash(t *testing.T) {
+	if err := db.Open(filepath.Join(t.TempDir(), "t.db")); err != nil {
+		t.Fatal(err)
+	}
+	dir := t.TempDir()
+	p := filepath.Join(dir, "a.jpg")
+	content := []byte("content-A-1234567890")
+	if err := os.WriteFile(p, content, 0644); err != nil {
+		t.Fatal(err)
+	}
+	info, _ := os.Stat(p)
+	rel := "a.jpg"
+
+	a, err := BuildAsset(rel, p, info, ".jpg")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if a.SHA256 != "" {
+		t.Fatalf("常规扫描不应预回填全库 hash: got %s", a.SHA256)
+	}
+	if a.MtimeNS != info.ModTime().UnixNano() {
+		t.Fatalf("MtimeNS 应取纳秒: got %d, want %d", a.MtimeNS, info.ModTime().UnixNano())
+	}
+	if err := db.UpsertAsset(a); err != nil {
+		t.Fatal(err)
+	}
+
+	h1, err := EnsureHash(rel, p)
+	if err != nil {
+		t.Fatalf("EnsureHash: %v", err)
+	}
+	want1 := sha256Hex(content)
+	if h1 != want1 {
+		t.Fatalf("首次 hash = %s, want %s", h1, want1)
+	}
+	got, _ := db.GetByPath(rel)
+	if got.SHA256 != want1 || got.MtimeNS != info.ModTime().UnixNano() {
+		t.Fatalf("EnsureHash 未写回 DB: got %+v", got)
+	}
+
+	// 指纹不变：BuildAsset 沿用缓存，EnsureHash 直接命中（不重算）
+	info2, _ := os.Stat(p)
+	a2, _ := BuildAsset(rel, p, info2, ".jpg")
+	if a2.SHA256 != want1 {
+		t.Fatalf("指纹未变应沿用 hash: got %s, want %s", a2.SHA256, want1)
+	}
+	_ = db.UpsertAsset(a2)
+	h1b, _ := EnsureHash(rel, p)
+	if h1b != want1 {
+		t.Fatalf("缓存命中 hash 变化: got %s", h1b)
+	}
+
+	// 同大小不同内容且 mtime 仅纳秒变化：旧 hash 必须失效并重算
+	content2 := []byte("content-B-1234567890")
+	if err := os.WriteFile(p, content2, 0644); err != nil {
+		t.Fatal(err)
+	}
+	newMtime := info.ModTime().Add(123456 * time.Nanosecond)
+	if err := os.Chtimes(p, newMtime, newMtime); err != nil {
+		t.Fatal(err)
+	}
+	info3, _ := os.Stat(p)
+	a3, _ := BuildAsset(rel, p, info3, ".jpg")
+	if a3.SHA256 != "" {
+		t.Fatalf("指纹变化应清空旧 hash: got %s", a3.SHA256)
+	}
+	_ = db.UpsertAsset(a3)
+	h2, _ := EnsureHash(rel, p)
+	if h2 != sha256Hex(content2) || h2 == want1 {
+		t.Fatalf("重算 hash 错误: got %s, want %s", h2, sha256Hex(content2))
+	}
+}
+
+func sha256Hex(b []byte) string {
+	h := sha256.Sum256(b)
+	return hex.EncodeToString(h[:])
 }

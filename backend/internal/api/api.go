@@ -20,8 +20,9 @@ import (
 )
 
 type Server struct {
-	Scanner   *scanner.Scanner
-	PromoteCh chan struct{} // 插队信号：worker 收到后立即切到高优先级任务
+	Scanner    *scanner.Scanner
+	PromoteCh  chan struct{}    // 插队信号：worker 收到后立即切到高优先级任务
+	Duplicates *DuplicateManager // 重复文件扫描任务（nil 时用包级单例）
 }
 
 func (s *Server) Router() *gin.Engine {
@@ -58,6 +59,12 @@ func (s *Server) Router() *gin.Engine {
 	r.POST("/api/trash/restore", s.restoreAssets)
 	r.POST("/api/trash/purge", s.purgeTrash)
 	r.GET("/api/trash", s.listTrash)
+
+	// 重复文件清理
+	r.POST("/api/duplicates/scan", s.duplicateScan)
+	r.GET("/api/duplicates/progress", s.duplicateProgress)
+	r.POST("/api/duplicates/cancel", s.duplicateCancel)
+	r.POST("/api/duplicates/clean", s.duplicateClean)
 
 	return r
 }
@@ -323,23 +330,34 @@ func (s *Server) stats(c *gin.Context) {
 // 设置项 key。autoExitSelectMode 默认开启："0" 关闭 / "1" 开启，缺失按开启。
 const (
 	settingAutoExitSelect = "auto_exit_select_mode"
+	settingDupDefaultKeep = "duplicate_default_keep"
 )
 
 func settingBool(key string) bool {
 	return db.GetSetting(key, "1") != "0"
 }
 
+func settingDupKeep() string {
+	v := db.GetSetting(settingDupDefaultKeep, "original")
+	if v != "other" {
+		return "original"
+	}
+	return v
+}
+
 // getSettings 返回前端需要的设置项。缺省值在这里统一定义，前端拉取失败时另有一份兜底。
 func (s *Server) getSettings(c *gin.Context) {
 	c.JSON(200, gin.H{
-		"auto_exit_select_mode": settingBool(settingAutoExitSelect),
+		"auto_exit_select_mode":  settingBool(settingAutoExitSelect),
+		"duplicate_default_keep": settingDupKeep(),
 	})
 }
 
-// setSettings 更新设置项。只认明确的 bool 字段，缺席字段不改动。
+// setSettings 更新设置项。只认明确的字段，缺席字段不改动。
 func (s *Server) setSettings(c *gin.Context) {
 	var body struct {
-		AutoExitSelectMode *bool `json:"auto_exit_select_mode"`
+		AutoExitSelectMode   *bool   `json:"auto_exit_select_mode"`
+		DuplicateDefaultKeep *string `json:"duplicate_default_keep"`
 	}
 	if err := c.ShouldBindJSON(&body); err != nil {
 		c.JSON(400, gin.H{"error": err.Error()})
@@ -355,8 +373,20 @@ func (s *Server) setSettings(c *gin.Context) {
 			return
 		}
 	}
+	if body.DuplicateDefaultKeep != nil {
+		v := *body.DuplicateDefaultKeep
+		if v != "original" && v != "other" {
+			c.JSON(400, gin.H{"error": "duplicate_default_keep 只能是 original 或 other"})
+			return
+		}
+		if err := db.SetSetting(settingDupDefaultKeep, v); err != nil {
+			c.JSON(500, gin.H{"error": err.Error()})
+			return
+		}
+	}
 	c.JSON(200, gin.H{
-		"auto_exit_select_mode": settingBool(settingAutoExitSelect),
+		"auto_exit_select_mode":  settingBool(settingAutoExitSelect),
+		"duplicate_default_keep": settingDupKeep(),
 	})
 }
 

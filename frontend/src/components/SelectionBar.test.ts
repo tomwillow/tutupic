@@ -1,0 +1,99 @@
+// @vitest-environment jsdom
+import { describe, it, expect, vi } from 'vitest'
+import { mount } from '@vue/test-utils'
+import SelectionBar from './SelectionBar.vue'
+import DuplicateReview from './DuplicateReview.vue'
+import { api } from '../api'
+import { toast } from '../toast'
+
+describe('SelectionBar 更多入口', () => {
+  it('四个按钮；0 选中时更多置灰', () => {
+    const w = mount(SelectionBar, { props: { count: 0 } })
+    const btns = w.findAll('button')
+    expect(btns.length).toBe(4)
+    expect(btns[3].text()).toContain('更多')
+    expect(btns[3].attributes('disabled')).toBeDefined()
+  })
+
+  it('点击更多弹出「扫描重复文件」并派发事件', async () => {
+    const w = mount(SelectionBar, { props: { count: 2 } })
+    const btns = w.findAll('button')
+    expect(btns[3].attributes('disabled')).toBeUndefined()
+    await btns[3].trigger('click')
+    const item = w.find('.more-menu button')
+    expect(item.exists()).toBe(true)
+    expect(item.text()).toContain('扫描重复文件')
+    await item.trigger('click')
+    expect(w.emitted('scan-duplicates')).toBeTruthy()
+  })
+})
+
+const groups = [
+  {
+    hash: 'h1', has_other: true,
+    items: [
+      { path: 'sel/a.jpg', size: 100, thumb_url: '/t/a', selected: true, mtime: 0 },
+      { path: 'other/b.jpg', size: 100, thumb_url: '/t/b', selected: false, mtime: 0 },
+    ],
+  },
+  {
+    hash: 'h2', has_other: false,
+    items: [
+      { path: 'sel/c.jpg', size: 200, thumb_url: '/t/c', selected: true, mtime: 0 },
+      { path: 'sel/d.jpg', size: 200, thumb_url: '/t/d', selected: true, mtime: 0 },
+    ],
+  },
+]
+
+describe('DuplicateReview 处理页', () => {
+  it('按默认策略初始化各组保留项，单边组保持第一个原选中', () => {
+    const w = mount(DuplicateReview, { props: { groups, cancelled: false, defaultPolicy: 'original' } })
+    expect(w.find('input[name="h1"][value="sel/a.jpg"]').attributes('checked')).toBeDefined()
+    expect(w.find('input[name="h2"][value="sel/c.jpg"]').attributes('checked')).toBeDefined()
+    expect(w.text()).toContain('无其他位置文件')
+    expect(w.text()).not.toContain('扫描已中止')
+  })
+
+  it('顶部按钮切换为「保留其他位置文件」，单边组保持不变', async () => {
+    const w = mount(DuplicateReview, { props: { groups, cancelled: false, defaultPolicy: 'original' } })
+    const btns = w.findAll('.dr-policy button')
+    await btns[1].trigger('click')
+    expect(w.find('input[name="h1"][value="other/b.jpg"]').attributes('checked')).toBeDefined()
+    expect(w.find('input[name="h2"][value="sel/c.jpg"]').attributes('checked')).toBeDefined()
+  })
+
+  it('确认清理调用后端并派发 done（含已删除路径）', async () => {
+    const clean = vi.spyOn(api, 'duplicateClean').mockResolvedValue({
+      moved_to_trash: 2, succeeded: 2, failed: 0, failed_paths: [],
+    })
+    vi.spyOn(window, 'confirm').mockReturnValue(true)
+    const w = mount(DuplicateReview, { props: { groups, cancelled: true, defaultPolicy: 'original' } })
+    expect(w.text()).toContain('扫描已中止，仅显示已扫描部分的结果')
+    await w.find('.dr-confirm').trigger('click')
+    expect(clean).toHaveBeenCalledWith(['sel/a.jpg', 'sel/c.jpg'])
+    expect(w.emitted('done')?.[0]?.[0]).toEqual({
+      moved_to_trash: 2, succeeded: 2, failed: 0, failed_paths: [],
+      deletedPaths: ['other/b.jpg', 'sel/d.jpg'],
+    })
+  })
+
+  it('无重复组时展示空态与「完成」按钮，不展示「确认清理」', () => {
+    const w = mount(DuplicateReview, { props: { groups: [], cancelled: false, defaultPolicy: 'original' } })
+    expect(w.text()).toContain('没有重复组')
+    expect(w.text()).toContain('完成')
+    expect(w.find('.dr-confirm').exists()).toBe(false)
+  })
+
+  it('部分失败时保留失败项供重试且不关闭页面', async () => {
+    vi.spyOn(api, 'duplicateClean').mockResolvedValue({
+      moved_to_trash: 1, succeeded: 1, failed: 1, failed_paths: ['sel/d.jpg'],
+    })
+    vi.spyOn(window, 'confirm').mockReturnValue(true)
+    const w = mount(DuplicateReview, { props: { groups, cancelled: false, defaultPolicy: 'original' } })
+    await w.find('.dr-confirm').trigger('click')
+    expect(w.emitted('done')).toBeFalsy()
+    expect(toast).toBeDefined()
+    expect(w.text()).toContain('sel/d.jpg')
+    expect(w.text()).not.toContain('other/b.jpg')
+  })
+})
