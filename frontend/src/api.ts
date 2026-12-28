@@ -1,5 +1,5 @@
 // 统一 API 封装。开发时 Vite 代理 /api 到服务器，生产同源。
-import type { DuplicateCleanResult, DuplicateKeepPolicy, DuplicateProgress } from './duplicate'
+import type { DeleteOutcome, DuplicateKeepPolicy, DuplicateProgress } from './duplicate'
 
 const BASE = ''
 
@@ -73,7 +73,7 @@ export const api = {
   affectCount: (paths: string[]) =>
     req<{ count: number; media: number; dirs: number; dir_names: string[] }>('/api/affect-count', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ paths }) }),
   deleteAssets: (paths: string[]) =>
-    req<{ moved_to_trash: number }>('/api/delete', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ paths }) }),
+    req<DeleteOutcome>('/api/delete', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ paths }) }),
   trash: () => req<{ items: any[] }>('/api/trash'),
   restore: (names: string[]) => req<{ restored: number; renamed: { from: string; to: string }[] }>('/api/trash/restore', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ names }) }),
   purge: () => req<{ purged: number }>('/api/trash/purge', { method: 'POST' }),
@@ -87,10 +87,6 @@ export const api = {
   duplicateCancel: (scanId: string) =>
     req<{ ok: boolean }>('/api/duplicates/cancel', {
       method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ scan_id: scanId }),
-    }),
-  duplicateClean: (keep: string[]) =>
-    req<DuplicateCleanResult>('/api/duplicates/clean', {
-      method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ keep }),
     }),
 }
 

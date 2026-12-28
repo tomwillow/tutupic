@@ -64,7 +64,6 @@ func (s *Server) Router() *gin.Engine {
 	r.POST("/api/duplicates/scan", s.duplicateScan)
 	r.GET("/api/duplicates/progress", s.duplicateProgress)
 	r.POST("/api/duplicates/cancel", s.duplicateCancel)
-	r.POST("/api/duplicates/clean", s.duplicateClean)
 
 	return r
 }

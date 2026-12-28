@@ -1,11 +1,11 @@
 <script setup lang="ts">
 // 重复文件处理页：按重复组展示，每组一个 radio group 选择保留项。
 import { ref, watch, computed } from 'vue'
-import { api } from '../api'
 import { toast } from '../toast'
+import { deleteSelected } from '../composables/useAssetActions'
 import {
-  type DuplicateGroup, type DuplicateKeepPolicy, type DuplicateCleanResult,
-  applyPolicyToGroups, keepPathsFromSelection, isSingleSideGroup, cleanSummary,
+  type DuplicateGroup, type DuplicateKeepPolicy, type DeleteOutcome,
+  applyPolicyToGroups, keepPathsFromSelection, isSingleSideGroup,
 } from '../duplicate'
 
 const props = defineProps<{
@@ -14,7 +14,7 @@ const props = defineProps<{
   defaultPolicy: DuplicateKeepPolicy
 }>()
 const emit = defineEmits<{
-  done: [result: DuplicateCleanResult & { deletedPaths: string[] }]
+  done: [result: DeleteOutcome & { deletedPaths: string[] }]
   cancel: []
 }>()
 
@@ -45,27 +45,33 @@ const totalReclaimable = computed(() => {
   }, 0)
 })
 
+const deleting = ref(false)
+
 async function confirmClean() {
+  if (deleting.value) return
   const keep = keepPathsFromSelection(localGroups.value, selection.value)
   if (!keep.length) return
   const keepSet = new Set(keep)
   const deletedPaths = localGroups.value.flatMap(g => g.items.map(i => i.path)).filter(p => !keepSet.has(p))
+  if (!deletedPaths.length) return
   const msg = `将把 ${deletedPaths.length} 个重复文件移入回收站（可释放约 ${formatSize(totalReclaimable.value)}）。确认清理？`
-  if (!confirm(msg)) return
+  deleting.value = true
   try {
-    const r = await api.duplicateClean(keep)
-    toast(cleanSummary(r))
-    if (r.failed > 0) {
-      const failed = new Set(r.failed_paths)
+    const r = await deleteSelected(deletedPaths, { confirmMessage: msg })
+    if (!r) return // 用户取消确认
+    const retained = new Set([...r.outcome.failed_paths, ...r.remaining_paths])
+    if (retained.size > 0) {
       for (const g of localGroups.value) {
-        g.items = g.items.filter(i => failed.has(i.path) || keepSet.has(i.path))
+        g.items = g.items.filter(i => retained.has(i.path) || keepSet.has(i.path))
       }
       localGroups.value = localGroups.value.filter(g => g.items.length >= 2)
       return
     }
-    emit('done', { ...r, deletedPaths })
+    emit('done', { ...r.outcome, deletedPaths })
   } catch (e) {
     toast('清理失败：' + (e instanceof Error ? e.message : String(e)))
+  } finally {
+    deleting.value = false
   }
 }
 </script>
@@ -122,7 +128,7 @@ async function confirmClean() {
 
       <div v-if="localGroups.length" class="dr-actions">
         <button @click="emit('cancel')">取消</button>
-        <button class="danger dr-confirm" @click="confirmClean">确认清理</button>
+        <button class="danger dr-confirm" :disabled="deleting" @click="confirmClean">确认清理</button>
       </div>
     </div>
   </div>

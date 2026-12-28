@@ -29,12 +29,15 @@ export interface DuplicateProgress {
   groups: DuplicateGroup[]
 }
 
-export interface DuplicateCleanResult {
+/** 统一删除接口 /api/delete 的响应，也是重复清理页的汇总结构。 */
+export interface DeleteOutcome {
   moved_to_trash: number
   succeeded: number
   failed: number
   failed_paths: string[]
 }
+
+export type DuplicateCleanResult = DeleteOutcome
 
 /** 每组按自然顺序取第一个符合条件的文件；单边组（无其他位置）回退到第一个原选中。 */
 export function defaultKeepPath(group: DuplicateGroup, policy: DuplicateKeepPolicy): string | null {

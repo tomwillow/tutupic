@@ -240,28 +240,13 @@ func TestDuplicateScanSingleActive(t *testing.T) {
 	close(release)
 }
 
-func runDupScan(t *testing.T, r *gin.Engine, paths []string) dupProgress {
+func deleteRunResult(t *testing.T, w *httptest.ResponseRecorder) struct {
+	MovedToTrash int      `json:"moved_to_trash"`
+	Succeeded    int      `json:"succeeded"`
+	Failed       int      `json:"failed"`
+	FailedPaths  []string `json:"failed_paths"`
+} {
 	t.Helper()
-	w := postJSON(r, "/api/duplicates/scan", map[string]interface{}{"paths": paths})
-	if w.Code != 200 {
-		t.Fatalf("scan HTTP %d: %s", w.Code, w.Body.String())
-	}
-	var started struct{ ScanID string `json:"scan_id"` }
-	_ = json.Unmarshal(w.Body.Bytes(), &started)
-	return waitDupDone(t, r, started.ScanID)
-}
-
-func TestDuplicateCleanMovesToTrash(t *testing.T) {
-	_, r, root := setupDupTest(t)
-	addDupFile(t, root, "sel/a.jpg", "DUPLICATE-1")
-	addDupFile(t, root, "sel/b.jpg", "DUPLICATE-1")
-	addDupFile(t, root, "other/c.jpg", "DUPLICATE-1")
-	runDupScan(t, r, []string{"sel"})
-
-	w := postJSON(r, "/api/duplicates/clean", map[string]interface{}{"keep": []string{"sel/a.jpg"}})
-	if w.Code != 200 {
-		t.Fatalf("clean HTTP %d: %s", w.Code, w.Body.String())
-	}
 	var res struct {
 		MovedToTrash int      `json:"moved_to_trash"`
 		Succeeded    int      `json:"succeeded"`
@@ -271,11 +256,26 @@ func TestDuplicateCleanMovesToTrash(t *testing.T) {
 	if err := json.Unmarshal(w.Body.Bytes(), &res); err != nil {
 		t.Fatal(err)
 	}
-	if res.MovedToTrash != 2 || res.Succeeded != 2 || res.Failed != 0 {
-		t.Fatalf("清理统计异常: %+v", res)
+	return res
+}
+
+// 统一删除接口：/api/delete 是唯一批量删除入口，返回完整统计与失败路径。
+func TestDeleteAssetsUnifiedResult(t *testing.T) {
+	_, r, root := setupDupTest(t)
+	addDupFile(t, root, "sel/a.jpg", "DUPLICATE-1")
+	addDupFile(t, root, "sel/b.jpg", "DUPLICATE-1")
+	addDupFile(t, root, "other/c.jpg", "DUPLICATE-1")
+
+	w := postJSON(r, "/api/delete", map[string]interface{}{"paths": []string{"sel/b.jpg", "other/c.jpg"}})
+	if w.Code != 200 {
+		t.Fatalf("delete HTTP %d: %s", w.Code, w.Body.String())
+	}
+	res := deleteRunResult(t, w)
+	if res.MovedToTrash != 2 || res.Succeeded != 2 || res.Failed != 0 || res.FailedPaths == nil || len(res.FailedPaths) != 0 {
+		t.Fatalf("删除统计异常: %+v", res)
 	}
 	if _, err := os.Stat(filepath.Join(root, "sel", "a.jpg")); err != nil {
-		t.Error("保留文件应仍在原位")
+		t.Error("未选中的文件应仍在原位")
 	}
 	for _, rel := range []string{"sel/b.jpg", "other/c.jpg"} {
 		if _, err := os.Stat(filepath.Join(root, filepath.FromSlash(rel))); !os.IsNotExist(err) {
@@ -285,42 +285,44 @@ func TestDuplicateCleanMovesToTrash(t *testing.T) {
 			t.Errorf("%s 应从 DB 移除", rel)
 		}
 	}
-	entries, _ := os.ReadDir(config.C.TrashDir)
-	if len(entries) < 2 {
-		t.Fatalf("回收站应有至少2项: %d", len(entries))
+	manifest, err := os.ReadFile(filepath.Join(config.C.TrashDir, time.Now().Format("2006.01.02")+".manifest"))
+	if err != nil || !strings.Contains(string(manifest), "sel/b.jpg") || !strings.Contains(string(manifest), "other/c.jpg") {
+		t.Fatalf("回收站 manifest 未记录两条删除: %v %s", err, string(manifest))
 	}
-	// 部分失败不回滚
+	// 已被删的路径再次删除：静默计为失败并返回路径
+	w = postJSON(r, "/api/delete", map[string]interface{}{"paths": []string{"sel/b.jpg"}})
+	res2 := deleteRunResult(t, w)
+	if res2.MovedToTrash != 0 || res2.Succeeded != 0 || res2.Failed != 1 || len(res2.FailedPaths) != 1 || res2.FailedPaths[0] != "sel/b.jpg" {
+		t.Fatalf("失败路径统计异常: %+v", res2)
+	}
+	// 旧清理解除路由，避免两套删除实现并存
 	w = postJSON(r, "/api/duplicates/clean", map[string]interface{}{"keep": []string{"sel/a.jpg"}})
-	if w.Code != 200 {
-		t.Fatalf("第二次 clean HTTP %d: %s", w.Code, w.Body.String())
-	}
-	var res2 struct {
-		Succeeded   int      `json:"succeeded"`
-		Failed      int      `json:"failed"`
-		FailedPaths []string `json:"failed_paths"`
-	}
-	_ = json.Unmarshal(w.Body.Bytes(), &res2)
-	if res2.Succeeded != 0 || res2.Failed != 0 {
-		t.Fatalf("无多余副本时应零处理: %+v", res2)
+	if w.Code != 404 {
+		t.Fatalf("旧 /api/duplicates/clean 应已移除, got %d", w.Code)
 	}
 }
 
-func TestDuplicateCleanRejectsMissingKeep(t *testing.T) {
+func TestDeleteAssetsDirectoryAndMissingFile(t *testing.T) {
 	_, r, root := setupDupTest(t)
-	addDupFile(t, root, "sel/a.jpg", "DUP")
-	addDupFile(t, root, "sel/b.jpg", "DUP")
-	runDupScan(t, r, []string{"sel"})
-	w := postJSON(r, "/api/duplicates/clean", map[string]interface{}{"keep": []string{}})
-	if w.Code != 400 {
-		t.Fatalf("空 keep 应返回 400, got %d", w.Code)
-	}
-	// 同组另外一个文件被手工删掉后再清理：仍应能正常执行，不误删保留项
-	if err := os.Remove(filepath.Join(root, "sel", "b.jpg")); err != nil {
-		t.Fatal(err)
-	}
-	w = postJSON(r, "/api/duplicates/clean", map[string]interface{}{"keep": []string{"sel/a.jpg"}})
+	addDupFile(t, root, "dir/a.jpg", "A")
+	addDupFile(t, root, "dir/b.jpg", "B")
+	addDupFile(t, root, "keep/c.jpg", "C")
+
+	w := postJSON(r, "/api/delete", map[string]interface{}{"paths": []string{"dir", "ghost.jpg"}})
 	if w.Code != 200 {
-		t.Fatalf("缺文件容错 HTTP %d: %s", w.Code, w.Body.String())
+		t.Fatalf("delete HTTP %d: %s", w.Code, w.Body.String())
+	}
+	res := deleteRunResult(t, w)
+	if res.MovedToTrash != 2 || res.Succeeded != 1 || res.Failed != 1 || len(res.FailedPaths) != 1 || res.FailedPaths[0] != "ghost.jpg" {
+		t.Fatalf("目录+失败路径统计异常: %+v", res)
+	}
+	if _, err := os.Stat(filepath.Join(root, "keep", "c.jpg")); err != nil {
+		t.Error("未选中的文件应仍在原位")
+	}
+	for _, rel := range []string{"dir/a.jpg", "dir/b.jpg"} {
+		if _, err := db.GetByPath(rel); err == nil {
+			t.Errorf("%s 应从 DB 移除", rel)
+		}
 	}
 }
 

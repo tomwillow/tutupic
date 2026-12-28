@@ -578,7 +578,8 @@ func (s *Server) deleteAssets(c *gin.Context) {
 		c.JSON(400, gin.H{"error": err.Error()})
 		return
 	}
-	moved := 0
+	moved, succeeded, failed := 0, 0, 0
+	failedPaths := []string{}
 	seen := map[string]bool{}
 	for _, p := range req.Paths {
 		relFS, ok := safeRel(p)
@@ -591,9 +592,19 @@ func (s *Server) deleteAssets(c *gin.Context) {
 			continue
 		}
 		seen[rel] = true
-		moved += moveToTrash(rel)
+		n := moveToTrash(rel)
+		if n > 0 {
+			moved += n
+			succeeded++
+		} else {
+			failed++
+			failedPaths = append(failedPaths, rel)
+		}
 	}
-	c.JSON(200, gin.H{"moved_to_trash": moved})
+	c.JSON(200, gin.H{
+		"moved_to_trash": moved, "succeeded": succeeded,
+		"failed": failed, "failed_paths": failedPaths,
+	})
 }
 
 func (s *Server) listTrash(c *gin.Context) {

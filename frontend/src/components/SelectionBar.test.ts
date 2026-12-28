@@ -1,11 +1,13 @@
 // @vitest-environment jsdom
 import { describe, it, expect, vi } from 'vitest'
-import { mount } from '@vue/test-utils'
+import { mount, flushPromises } from '@vue/test-utils'
 import SelectionBar from './SelectionBar.vue'
 import DuplicateReview from './DuplicateReview.vue'
 import reviewSource from './DuplicateReview.vue?raw'
 import { api } from '../api'
 import { toast } from '../toast'
+import { DELETE_BATCH_SIZE, deleteProgress, stopDeleteProgress } from '../composables/useAssetActions'
+import DeleteProgressDialog from './DeleteProgressDialog.vue'
 const reviewCSS = reviewSource.match(/<style scoped>([\s\S]*?)<\/style>/)?.[1] ?? ''
 function cssRule(selector: string): string {
   const m = reviewCSS.match(new RegExp(`(?:^|\\})\\s*${selector.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}\\s*\\{([^}]*)\\}`))
@@ -68,15 +70,17 @@ describe('DuplicateReview 处理页', () => {
     expect(w.find('input[name="h2"][value="sel/c.jpg"]').attributes('checked')).toBeDefined()
   })
 
-  it('确认清理调用后端并派发 done（含已删除路径）', async () => {
-    const clean = vi.spyOn(api, 'duplicateClean').mockResolvedValue({
+  it('确认清理走统一 /api/delete 并派发 done（含已删除路径）', async () => {
+    const del = vi.spyOn(api, 'deleteAssets').mockResolvedValue({
       moved_to_trash: 2, succeeded: 2, failed: 0, failed_paths: [],
     })
     vi.spyOn(window, 'confirm').mockReturnValue(true)
     const w = mount(DuplicateReview, { props: { groups, cancelled: true, defaultPolicy: 'original' } })
     expect(w.text()).toContain('扫描已中止，仅显示已扫描部分的结果')
     await w.find('.dr-confirm').trigger('click')
-    expect(clean).toHaveBeenCalledWith(['sel/a.jpg', 'sel/c.jpg'])
+    await flushPromises()
+    expect(del).toHaveBeenCalledTimes(1)
+    expect(del).toHaveBeenCalledWith(['other/b.jpg', 'sel/d.jpg'])
     expect(w.emitted('done')?.[0]?.[0]).toEqual({
       moved_to_trash: 2, succeeded: 2, failed: 0, failed_paths: [],
       deletedPaths: ['other/b.jpg', 'sel/d.jpg'],
@@ -91,16 +95,70 @@ describe('DuplicateReview 处理页', () => {
   })
 
   it('部分失败时保留失败项供重试且不关闭页面', async () => {
-    vi.spyOn(api, 'duplicateClean').mockResolvedValue({
+    vi.spyOn(api, 'deleteAssets').mockResolvedValue({
       moved_to_trash: 1, succeeded: 1, failed: 1, failed_paths: ['sel/d.jpg'],
     })
     vi.spyOn(window, 'confirm').mockReturnValue(true)
     const w = mount(DuplicateReview, { props: { groups, cancelled: false, defaultPolicy: 'original' } })
     await w.find('.dr-confirm').trigger('click')
+    await flushPromises()
     expect(w.emitted('done')).toBeFalsy()
     expect(toast).toBeDefined()
     expect(w.text()).toContain('sel/d.jpg')
     expect(w.text()).not.toContain('other/b.jpg')
+  })
+
+  it('大量重复组清理时驱动全局删除进度，并可停止后续删除', async () => {
+    const many = Array.from({ length: DELETE_BATCH_SIZE + 5 }, (_, i) => ({
+      hash: `h${i}`, has_other: true,
+      items: [
+        { path: `sel/${i}.jpg`, size: 100, thumb_url: `/t/${i}a`, selected: true, mtime: 0 },
+        { path: `other/${i}.jpg`, size: 100, thumb_url: `/t/${i}b`, selected: false, mtime: 0 },
+      ],
+    }))
+    const del = vi.spyOn(api, 'deleteAssets').mockImplementation(async ps => ({
+      moved_to_trash: ps.length, succeeded: ps.length, failed: 0, failed_paths: [],
+    }))
+    let resolveFirst!: () => void
+    del.mockImplementationOnce(ps => new Promise(res => { resolveFirst = () => res({
+      moved_to_trash: ps.length, succeeded: ps.length, failed: 0, failed_paths: [],
+    }) }))
+    vi.spyOn(window, 'confirm').mockReturnValue(true)
+    const w = mount(DuplicateReview, { props: { groups: many, cancelled: false, defaultPolicy: 'original' } })
+    await w.find('.dr-confirm').trigger('click')
+
+    expect(deleteProgress.value?.total).toBe(DELETE_BATCH_SIZE + 5)
+    expect(deleteProgress.value?.processed).toBe(0)
+    stopDeleteProgress.value = true // 等同于全局进度弹窗点击「停止后续删除」
+
+    resolveFirst()
+    await flushPromises()
+    expect(del).toHaveBeenCalledTimes(1) // 停止后不再发第二批
+    expect(deleteProgress.value).toBeNull()
+    expect(w.emitted('done')).toBeFalsy()
+    expect(w.text()).toContain('other/24.jpg') // 剩余未删项仍留在处理页
+    stopDeleteProgress.value = false
+  })
+})
+
+describe('DeleteProgressDialog 删除进度弹窗', () => {
+  it('显示进度指标，点击停止派发 stop 且停止中置灰', async () => {
+    const w = mount(DeleteProgressDialog, {
+      props: {
+        progress: { processed: 40, total: 100, percent: 40, speed: 12.5, elapsed: 3.2, eta: 4.8 },
+      },
+    })
+    expect(w.text()).toContain('40/100 · 40%')
+    expect(w.text()).toContain('12.5 项/秒')
+    expect(w.text()).toContain('00:03')
+    expect(w.text()).toContain('00:04')
+    const btn = w.find('.delete-progress-modal button')
+    expect(btn.text()).toContain('停止后续删除')
+    await btn.trigger('click')
+    expect(w.emitted('stop')).toBeTruthy()
+    await w.setProps({ stopping: true })
+    expect(w.find('.delete-progress-modal button').attributes('disabled')).toBeDefined()
+    expect(w.text()).toContain('正在停止')
   })
 })
 

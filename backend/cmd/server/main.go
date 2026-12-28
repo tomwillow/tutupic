@@ -149,6 +149,11 @@ func main() {
 	dist := filepath.Join(exeDir, "..", "frontend", "dist")
 	if _, err := os.Stat(dist); err == nil {
 		r.NoRoute(func(c *gin.Context) {
+			// /api 下未知路由必须返回 404 JSON，不能被 SPA 回退成 index.html
+			if strings.HasPrefix(c.Request.URL.Path, "/api/") {
+				c.JSON(404, gin.H{"error": "接口不存在"})
+				return
+			}
 			// SPA 回退：非 /api 且文件不存在时返回 index.html
 			c.File(filepath.Join(dist, "index.html"))
 		})

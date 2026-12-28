@@ -157,7 +157,8 @@ async function onDelete() {
   if (!path) return
   deleting.value = true
   try {
-    if (!(await deleteSelected([path]))) return // 取消确认 / 失败 → 什么都不做
+    const r = await deleteSelected([path])
+    if (!r || r.outcome.failed_paths.includes(path) || r.remaining_paths.includes(path)) return // 取消确认 / 失败 → 什么都不做
     // 记录删除前是否末尾项，供跳转决策（父级同步 list 后 idx 会落在已删项位置）
     const wasLast = idx.value >= props.list.length - 1
     emit('deleted', path)

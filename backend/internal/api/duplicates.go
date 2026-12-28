@@ -4,7 +4,6 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
-	"sort"
 	"strings"
 	"sync"
 	"time"
@@ -398,77 +397,4 @@ func (s *Server) duplicateCancel(c *gin.Context) {
 	}
 	job.requestCancel()
 	c.JSON(200, gin.H{"ok": true})
-}
-
-// duplicateClean 按各组保留项反查同 hash 全部副本，将未保留项移入回收站。
-func (s *Server) duplicateClean(c *gin.Context) {
-	var req struct {
-		Keep []string `json:"keep" binding:"required"`
-	}
-	if err := c.ShouldBindJSON(&req); err != nil {
-		c.JSON(400, gin.H{"error": err.Error()})
-		return
-	}
-	keepSet := map[string]bool{}
-	hashes := map[string]bool{}
-	for _, raw := range req.Keep {
-		relFS, ok := safeRel(raw)
-		if !ok {
-			continue
-		}
-		rel := filepath.ToSlash(relFS)
-		a, err := db.GetByPath(rel)
-		if err != nil || a.SHA256 == "" {
-			c.JSON(400, gin.H{"error": "保留项未索引或无 hash: " + rel})
-			return
-		}
-		keepSet[rel] = true
-		hashes[a.SHA256] = true
-	}
-	if len(keepSet) == 0 {
-		c.JSON(400, gin.H{"error": "请为每个重复组指定保留项"})
-		return
-	}
-	groupPaths := map[string]bool{}
-	for h := range hashes {
-		assets, err := db.AssetsByHash(h)
-		if err != nil {
-			c.JSON(500, gin.H{"error": err.Error()})
-			return
-		}
-		hasKeep := false
-		for _, a := range assets {
-			groupPaths[a.Path] = true
-			if keepSet[a.Path] {
-				hasKeep = true
-			}
-		}
-		if !hasKeep {
-			c.JSON(400, gin.H{"error": "每组必须至少保留一个文件"})
-			return
-		}
-	}
-	var del []string
-	for p := range groupPaths {
-		if !keepSet[p] {
-			del = append(del, p)
-		}
-	}
-	sort.Strings(del)
-	moved, succeeded, failed := 0, 0, 0
-	failedPaths := []string{}
-	for _, rel := range del {
-		n := moveToTrash(rel)
-		if n > 0 {
-			moved += n
-			succeeded++
-		} else {
-			failed++
-			failedPaths = append(failedPaths, rel)
-		}
-	}
-	c.JSON(200, gin.H{
-		"moved_to_trash": moved, "succeeded": succeeded,
-		"failed": failed, "failed_paths": failedPaths,
-	})
 }

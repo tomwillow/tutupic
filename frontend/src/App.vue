@@ -13,8 +13,10 @@ import SettingsView from './components/SettingsView.vue'
 import DuplicateScanDialog from './components/DuplicateScanDialog.vue'
 import DuplicateProgressDialog from './components/DuplicateProgressDialog.vue'
 import DuplicateReview from './components/DuplicateReview.vue'
+import DeleteProgressDialog from './components/DeleteProgressDialog.vue'
 import { toasts, toast } from './toast'
 import { loadSettings, getDupDefaultKeep } from './composables/useSettings'
+import { deleteProgress, stopDeleteProgress } from './composables/useAssetActions'
 
 // 从 URL 初始化（刷新可恢复 tab/分类/目录）
 const initial = parseState(window.location.search)
@@ -308,5 +310,7 @@ watch(tab, () => clearSelectionState())
     <DuplicateProgressDialog v-if="dupProgress" :progress="dupProgress" @abort="abortDuplicateScan" />
     <DuplicateReview v-if="dupReview" :groups="dupReview.groups" :cancelled="dupReview.cancelled"
                      :default-policy="getDupDefaultKeep()" @done="onDupReviewDone" @cancel="dupReview = null" />
+    <DeleteProgressDialog v-if="deleteProgress" :progress="deleteProgress" :stopping="stopDeleteProgress"
+                          @stop="stopDeleteProgress = true" />
   </div>
 </template>

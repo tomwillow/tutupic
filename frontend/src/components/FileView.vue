@@ -158,12 +158,14 @@ function onMoveDone(movedPaths: string[]) {
   finishAction('move')
 }
 
-/** 删除：公共预扫 + 确认 + 入回收站；成功后就地移除并按开关收尾。 */
+/** 删除：公共预扫 + 确认 + 分批入回收站；仅移除成功项并按开关收尾。 */
 async function doDelete() {
   if (!selected.value.size) return
   const paths = normalizeSelection([...selected.value])
-  if (!(await deleteSelected(paths))) return
-  syncRemoved(paths)
+  const r = await deleteSelected(paths)
+  if (!r) return
+  const retained = new Set([...r.outcome.failed_paths, ...r.remaining_paths])
+  syncRemoved(paths.filter(p => !retained.has(p)))
   finishAction('delete')
 }
 

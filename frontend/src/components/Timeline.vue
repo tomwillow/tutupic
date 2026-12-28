@@ -182,8 +182,10 @@ function removePaths(paths: string[]) {
 async function doDelete() {
   if (!selected.value.size) return
   const paths = [...selected.value]
-  if (!(await deleteSelected(paths))) return
-  removePaths(paths)
+  const r = await deleteSelected(paths)
+  if (!r) return
+  const retained = new Set([...r.outcome.failed_paths, ...r.remaining_paths])
+  removePaths(paths.filter(p => !retained.has(p)))
   finishAction('delete')
 }
 
