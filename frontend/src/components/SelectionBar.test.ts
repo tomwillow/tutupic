@@ -3,8 +3,14 @@ import { describe, it, expect, vi } from 'vitest'
 import { mount } from '@vue/test-utils'
 import SelectionBar from './SelectionBar.vue'
 import DuplicateReview from './DuplicateReview.vue'
+import reviewSource from './DuplicateReview.vue?raw'
 import { api } from '../api'
 import { toast } from '../toast'
+const reviewCSS = reviewSource.match(/<style scoped>([\s\S]*?)<\/style>/)?.[1] ?? ''
+function cssRule(selector: string): string {
+  const m = reviewCSS.match(new RegExp(`(?:^|\\})\\s*${selector.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}\\s*\\{([^}]*)\\}`))
+  return m?.[1] ?? ''
+}
 
 describe('SelectionBar 更多入口', () => {
   it('四个按钮；0 选中时更多置灰', () => {
@@ -95,5 +101,59 @@ describe('DuplicateReview 处理页', () => {
     expect(toast).toBeDefined()
     expect(w.text()).toContain('sel/d.jpg')
     expect(w.text()).not.toContain('other/b.jpg')
+  })
+})
+
+describe('DuplicateReview 滚动布局', () => {
+  const manyGroups = Array.from({ length: 12 }, (_, i) => ({
+    hash: `h${i}`, has_other: true,
+    items: [
+      { path: `sel/${i}.jpg`, size: 100 + i, thumb_url: `/t/${i}a`, selected: true, mtime: 0 },
+      { path: `other/${i}.jpg`, size: 100 + i, thumb_url: `/t/${i}b`, selected: false, mtime: 0 },
+    ],
+  }))
+
+  it('操作按钮与快捷策略在滚动区之外，滚动区只包含重复组', () => {
+    const w = mount(DuplicateReview, { props: { groups: manyGroups, cancelled: true, defaultPolicy: 'original' } })
+    const dialog = w.find('.dup-review')
+    const scroll = w.find('.dr-groups')
+    expect(scroll.findAll('fieldset.dr-group').length).toBe(12)
+    expect(dialog.element.contains(scroll.element)).toBe(true)
+    expect(scroll.find('.dr-actions').exists()).toBe(false)
+    expect(scroll.find('.dr-policy').exists()).toBe(false)
+    expect(scroll.find('.dr-banner').exists()).toBe(false)
+    expect(dialog.findAll('.dr-actions').length).toBe(1)
+    expect(dialog.findAll('.dr-policy').length).toBe(1)
+    expect(dialog.findAll('.dr-banner').length).toBe(1)
+    for (const cls of ['.dr-head', '.dr-banner', '.dr-policy', '.dr-groups', '.dr-actions']) {
+      expect(Array.from(dialog.element.children).includes(w.find(cls).element)).toBe(true)
+    }
+  })
+
+  it('空态提示与完成按钮留在非滚动区', () => {
+    const w = mount(DuplicateReview, { props: { groups: [], cancelled: false, defaultPolicy: 'original' } })
+    expect(w.find('.dr-groups').exists()).toBe(false)
+    expect(w.find('.dr-empty').exists()).toBe(true)
+    expect(Array.from(w.find('.dup-review').element.children).includes(w.find('.dr-empty').element)).toBe(true)
+  })
+
+  it('对话框限高、列表弹性滚动、遮罩不产生第二滚动条', () => {
+    expect(cssRule('.dup-review-mask')).toContain('overflow-y: hidden')
+    expect(cssRule('.dup-review')).toContain('display: flex')
+    expect(cssRule('.dup-review')).toContain('flex-direction: column')
+    expect(cssRule('.dup-review')).toMatch(/max-height:\s*calc\(100vh - \d+px\)/)
+    expect(cssRule('.dr-groups')).toContain('overflow-y: auto')
+    expect(cssRule('.dr-groups')).toContain('min-height: 0')
+    expect(cssRule('.dr-groups')).toMatch(/flex:\s*1/)
+    expect(cssRule('.dr-actions')).toContain('flex: none')
+  })
+
+  it('切换快捷策略不改变列表滚动位置', async () => {
+    const w = mount(DuplicateReview, { props: { groups: manyGroups, cancelled: false, defaultPolicy: 'original' } })
+    const list = w.find('.dr-groups').element
+    list.scrollTop = 120
+    await w.findAll('.dr-policy button')[1].trigger('click')
+    expect(list.scrollTop).toBe(120)
+    expect(w.find('input[name="h0"][value="other/0.jpg"]').attributes('checked')).toBeDefined()
   })
 })

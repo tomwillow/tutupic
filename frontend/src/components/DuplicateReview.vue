@@ -129,19 +129,20 @@ async function confirmClean() {
 </template>
 
 <style scoped>
-.dup-review-mask { z-index: 95; display: block; overflow-y: auto; padding: 16px; }
+.dup-review-mask { z-index: 95; display: flex; align-items: center; justify-content: center; overflow-y: hidden; padding: 16px; }
 .dup-review {
-  background: var(--surface); border-radius: 14px; max-width: 780px;
-  margin: 0 auto; padding: 16px; box-shadow: 0 8px 32px rgba(0,0,0,.22);
+  background: var(--surface); border-radius: 14px; width: min(780px, 100%);
+  max-height: calc(100vh - 32px); display: flex; flex-direction: column;
+  padding: 16px; box-shadow: 0 8px 32px rgba(0,0,0,.22);
 }
-.dr-head { display: flex; align-items: center; gap: 12px; }
+.dr-head { display: flex; align-items: center; gap: 12px; flex: none; }
 .dr-head h2 { margin: 0; font-size: 18px; }
 .dr-back { border: 0; background: transparent; color: var(--accent); padding: 4px 0; }
-.dr-banner { background: #fff4e5; color: #9a5b00; border-radius: 8px; padding: 10px 12px; font-size: 13px; margin-top: 12px; }
-.dr-policy { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; margin: 14px 0; }
+.dr-banner { background: #fff4e5; color: #9a5b00; border-radius: 8px; padding: 10px 12px; font-size: 13px; margin-top: 12px; flex: none; }
+.dr-policy { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; margin: 14px 0; flex: none; }
 .dr-policy-label { font-size: 13px; color: var(--muted); }
 .dr-policy button.primary-active { border-color: var(--accent); }
-.dr-groups { display: flex; flex-direction: column; gap: 12px; }
+.dr-groups { display: flex; flex-direction: column; gap: 12px; flex: 1; min-height: 0; overflow-y: auto; padding: 2px 4px 4px 2px; }
 .dr-group { border: 1px solid var(--border); border-radius: 12px; padding: 10px 12px 12px; margin: 0; }
 .dr-group legend { font-size: 14px; font-weight: 600; padding: 0 6px; }
 .dr-single-note { font-size: 12px; color: var(--muted); margin-bottom: 8px; }
@@ -166,5 +167,5 @@ async function confirmClean() {
 .dr-empty { text-align: center; padding: 36px 12px; }
 .dr-empty-icon { font-size: 36px; }
 .dr-empty h3 { margin: 8px 0 4px; font-size: 17px; }
-.dr-actions { display: flex; justify-content: flex-end; gap: 10px; margin-top: 16px; }
+.dr-actions { display: flex; justify-content: flex-end; gap: 10px; margin-top: 16px; flex: none; }
 </style>
