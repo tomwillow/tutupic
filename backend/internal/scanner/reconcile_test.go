@@ -124,6 +124,36 @@ func TestReconcileCategoryEmptyDirCleansOrphans(t *testing.T) {
 	}
 }
 
+// 回收站位于照片根下的隐藏目录 (.tutupic_trash)，重扫时必须跳过，
+// 否则 13G 已删除文件会被重新索引回媒体库。
+func TestReconcileCategorySkipsHiddenTrash(t *testing.T) {
+	root := setupReconcileEnv(t)
+	for _, dir := range []string{"照片", ".tutupic_trash/2026.12.30"} {
+		if err := os.MkdirAll(filepath.Join(root, filepath.FromSlash(dir)), 0755); err != nil {
+			t.Fatal(err)
+		}
+	}
+	makeImage(t, filepath.Join(root, "照片", "a.jpg"), 32, 32, true)
+	makeImage(t, filepath.Join(root, ".tutupic_trash", "2026.12.30", "deleted.jpg"), 32, 32, true)
+
+	added, _, err := ReconcileCategory("")
+	if err != nil {
+		t.Fatalf("ReconcileCategory: %v", err)
+	}
+	if added != 1 {
+		t.Fatalf("added=%d, want 1（只索引正常照片）", added)
+	}
+	all, err := db.Timeline("", 100, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, a := range all {
+		if db.IsExcludedPath(a.Path) {
+			t.Errorf("回收站文件不应入库: %s", a.Path)
+		}
+	}
+}
+
 // planReconcile 是纯逻辑：给定磁盘相对路径集合与 DB 该前缀下路径集合，
 // 算出需要新增与需要删除的路径。重点验证前缀边界（不能误伤兄弟目录）。
 func TestPlanReconcilePrefixBoundary(t *testing.T) {

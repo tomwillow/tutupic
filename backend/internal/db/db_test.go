@@ -225,3 +225,21 @@ func TestSetAssetHash(t *testing.T) {
 		t.Fatalf("SetAssetHash 结果: got %+v err=%v", got, err)
 	}
 }
+
+func TestIsExcludedPathCoversHiddenTrash(t *testing.T) {
+	for _, p := range []string{
+		".tutupic_trash",
+		".tutupic_trash/2026.12.30/a.jpg",
+		"sub/.gallery-trash/a.jpg",
+		".gallery-cache/thumb.jpg",
+	} {
+		if !IsExcludedPath(p) {
+			t.Errorf("%q 应被排除", p)
+		}
+	}
+	for _, p := range []string{"2025/a.jpg", "兔子.Camera/b.jpg"} {
+		if IsExcludedPath(p) {
+			t.Errorf("%q 不应被排除", p)
+		}
+	}
+}

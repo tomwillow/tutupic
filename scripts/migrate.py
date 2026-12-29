@@ -28,8 +28,8 @@ cnt = subprocess.run("find " + dst + " -name '*_320.jpg' | wc -l", shell=True, c
 print("cache thumb files:", cnt)
 
 print("=== 5. rsync trash ===")
-subprocess.run(["rsync", "-a", HOME + "/FILE/.gallery-trash/", ROOT + "/data/trash/"], check=True)
-print("trash files:", len([f for f in os.listdir(ROOT + "/data/trash/") if os.path.isfile(ROOT + "/data/trash/" + f)]))
+subprocess.run(["rsync", "-a", HOME + "/FILE/.gallery-trash/", HOME + "/FILE/photos/.tutupic_trash/"], check=True)
+print("trash files:", len([f for f in os.listdir(HOME + "/FILE/photos/.tutupic_trash/") if os.path.isfile(HOME + "/FILE/photos/.tutupic_trash/" + f)]))
 
 print("=== done ===")
 print("data du:", subprocess.run(["du", "-sh", ROOT + "/data"], capture_output=True, text=True).stdout.strip())

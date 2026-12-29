@@ -1,7 +1,7 @@
 {
   "photos_root": "/data/photos",
   "cache_dir": "/data/cache",
-  "trash_dir": "/data/trash",
+  "trash_dir": "/data/photos/.tutupic_trash",
   "db_path": "/data/tutupic.db",
   "listen": "0.0.0.0:1025",
   "thumb_sizes": [320, 1024],

@@ -63,9 +63,8 @@ func absOf(rel string) string {
 }
 
 // moveAcrossFS 把 src 移到 dst，兼容跨文件系统。
-// /data/photos（照片根）与 /data/trash（回收站）在部署里是两个独立 bind mount，
-// 内核视作不同文件系统，os.Rename 会返回 EXDEV 而失败。这里先尝试 rename（同 FS
-// 时原子且快），失败则回退为「逐文件复制 + 删除源」，保证删/恢复在跨 FS 下可用。
+// 回收站现在位于照片根下的 .tutupic_trash，与照片同属 /data/photos 挂载点，
+// os.Rename 直接成功（瞬时元数据操作）；复制回退仅作为异常挂载下的兼容兜底。
 func moveAcrossFS(src, dst string) error {
 	if err := os.Rename(src, dst); err == nil {
 		return nil
@@ -283,12 +282,21 @@ func listFilesUnder(rel string) []string {
 		return out
 	}
 	filepath.Walk(abs, func(path string, fi os.FileInfo, err error) error {
-		if err != nil || fi == nil || fi.IsDir() {
+		if err != nil || fi == nil {
+			return nil
+		}
+		if fi.IsDir() {
+			if path != abs && strings.HasPrefix(fi.Name(), ".") {
+				return filepath.SkipDir // 隐藏目录（回收站等）不展开
+			}
 			return nil
 		}
 		r, e := filepath.Rel(config.C.PhotosRoot, path)
 		if e == nil {
-			out = append(out, filepath.ToSlash(r))
+			rel := filepath.ToSlash(r)
+			if !db.IsExcludedPath(rel) {
+				out = append(out, rel)
+			}
 		}
 		return nil
 	})

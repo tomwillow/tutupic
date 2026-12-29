@@ -126,7 +126,7 @@ Key options in `config/config.json`:
 |---|---|---|
 | `photos_root` | Photo root dir (container path) | `/data/photos` |
 | `cache_dir` | Thumbnail cache dir | `/data/cache` |
-| `trash_dir` | Recycle bin dir | `/data/trash` |
+| `trash_dir` | Recycle bin dir (same mount as photos for instant mv) | `/data/photos/.tutupic_trash` |
 | `db_path` | SQLite index path | `/data/tutupic.db` |
 | `listen` | Listen address | `0.0.0.0:1025` |
 | `thumb_sizes` | Thumbnail sizes | `[320, 1024]` |

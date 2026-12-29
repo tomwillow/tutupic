@@ -450,11 +450,11 @@ func AssetsByHash(hash string) ([]Asset, error) {
 	return scanAssets(rows)
 }
 
-// IsExcludedPath 派生目录/回收站路径应从索引中排除。
+// IsExcludedPath 隐藏目录（派生目录/回收站）应从索引中排除。
+// 回收站现位于照片根下的 .tutupic_trash，与照片同挂载以支持瞬时 rename。
 func IsExcludedPath(rel string) bool {
-	parts := strings.Split(rel, "/")
-	for _, p := range parts {
-		if p == ".gallery-cache" || p == ".gallery-trash" {
+	for _, p := range strings.Split(rel, "/") {
+		if strings.HasPrefix(p, ".") {
 			return true
 		}
 	}

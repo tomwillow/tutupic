@@ -41,8 +41,8 @@
 | D1 | 真相来源 | **文件系统目录为唯一真相**，DB 只是索引缓存 |
 | D2 | 外部改动 | 文件可被映射盘/其他服务直接改动；inotify 实时监听 + 启动时全量扫描兜底 |
 | D3 | 日期依据 | 时间线分组用 EXIF 拍摄时间，缺失回退文件 mtime；目录命名用同一日期 |
-| D4 | 派生文件位置 | 独立目录 `data/cache`（容器内 `/data/cache`），按 hash 分目录，**照片树内一个派生文件都不写**（避免 inotify 无限循环） |
-| D5 | 回收站位置 | `data/trash`（容器内 `/data/trash`）/按日期，删除 = mv 进来，可恢复 |
+| D4 | 派生文件位置 | 独立目录 `data/cache`（容器内 `/data/cache`），按 hash 分目录；照片树内仅允许隐藏目录 `.tutupic_trash`（回收站），其被扫描与 inotify 跳过，避免自触发循环 |
+| D5 | 回收站位置 | `~/FILE/photos/.tutupic_trash`（容器内 `/data/photos/.tutupic_trash`）/按日期，删除 = `os.Rename` 瞬时 mv 进来，可恢复；与照片同挂载以避免跨 bind mount 的 EXDEV 全文件复制 |
 | D6 | 技术栈 | Go(Gin) + Vue3(Vite) + **SQLite**（单用户零并发，DB 单文件可随照片备份） |
 | D7 | 部署方式 | **Docker Compose 单容器**。`config/`、`data/` 两个显眼挂载目录置于项目根；dcraw 打进镜像；照片目录 rw 挂载（2026-12-06 补充） |
 

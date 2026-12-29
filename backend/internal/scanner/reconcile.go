@@ -65,8 +65,14 @@ func ReconcileCategory(rel string) (added, removed int, err error) {
 	diskPaths := []string{}
 	if info, e := os.Stat(absDir); e == nil && info.IsDir() {
 		e = filepath.Walk(absDir, func(path string, info os.FileInfo, e error) error {
-			if e != nil || info.IsDir() {
+			if e != nil || info == nil {
 				return nil // 单文件错误不中断
+			}
+			if info.IsDir() {
+				if path != absDir && strings.HasPrefix(info.Name(), ".") {
+					return filepath.SkipDir // 隐藏目录（回收站等）不索引
+				}
+				return nil
 			}
 			ext := strings.ToLower(filepath.Ext(path))
 			if !config.IsMedia(ext) {
@@ -76,7 +82,11 @@ func ReconcileCategory(rel string) (added, removed int, err error) {
 			if e != nil {
 				return nil
 			}
-			diskPaths = append(diskPaths, filepath.ToSlash(r))
+			rel := filepath.ToSlash(r)
+			if db.IsExcludedPath(rel) {
+				return nil
+			}
+			diskPaths = append(diskPaths, rel)
 			return nil
 		})
 		if e != nil {

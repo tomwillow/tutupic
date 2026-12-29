@@ -8,7 +8,7 @@ ROOT="$(cd "$(dirname "$0")/.." && pwd)"
 cd "$ROOT"
 
 echo "=== [1/5] 准备显眼目录 ==="
-mkdir -p config data/cache data/trash
+mkdir -p config data/cache
 if [ ! -f config/config.json ]; then
   cp config/config.example.json config/config.json
   echo "已生成 config/config.json（从 example 复制）"

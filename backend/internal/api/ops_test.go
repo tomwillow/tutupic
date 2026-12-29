@@ -3,7 +3,10 @@ package api
 import (
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
+
+	"tutupic/internal/config"
 )
 
 func TestMoveAcrossFSFileAndDir(t *testing.T) {
@@ -32,6 +35,43 @@ func TestMoveAcrossFSFileAndDir(t *testing.T) {
 		}
 		if string(b) != want {
 			t.Fatalf("%s 内容不符: %q", rel, b)
+		}
+	}
+}
+
+func TestListFilesUnderSkipsHiddenDirs(t *testing.T) {
+	root := t.TempDir()
+	old := config.C.PhotosRoot
+	config.C.PhotosRoot = root
+	t.Cleanup(func() { config.C.PhotosRoot = old })
+
+	for _, dir := range []string{
+		"a",
+		"a/.hidden",
+		".tutupic_trash/2026.12.30",
+	} {
+		if err := os.MkdirAll(filepath.Join(root, filepath.FromSlash(dir)), 0755); err != nil {
+			t.Fatal(err)
+		}
+	}
+	for _, rel := range []string{
+		"a/x.jpg",
+		"a/.hidden/y.jpg",
+		".tutupic_trash/2026.12.30/z.jpg",
+	} {
+		if err := os.WriteFile(filepath.Join(root, filepath.FromSlash(rel)), []byte("x"), 0644); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if got := listFilesUnder("a"); len(got) != 1 || got[0] != "a/x.jpg" {
+		t.Fatalf("listFilesUnder(a) = %v, want [a/x.jpg]", got)
+	}
+	for _, p := range listFilesUnder("") {
+		for _, seg := range strings.Split(p, "/") {
+			if strings.HasPrefix(seg, ".") {
+				t.Errorf("根目录枚举不应包含隐藏路径: %s", p)
+				break
+			}
 		}
 	}
 }

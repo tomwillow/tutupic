@@ -126,7 +126,7 @@ tutupic/
 |---|---|---|
 | `photos_root` | 照片根目录（容器内路径） | `/data/photos` |
 | `cache_dir` | 缩略图缓存目录 | `/data/cache` |
-| `trash_dir` | 回收站目录 | `/data/trash` |
+| `trash_dir` | 回收站目录（与照片同挂载以支持瞬时 mv） | `/data/photos/.tutupic_trash` |
 | `db_path` | SQLite 索引路径 | `/data/tutupic.db` |
 | `listen` | 监听地址 | `0.0.0.0:1025` |
 | `thumb_sizes` | 缩略图档位 | `[320, 1024]` |
