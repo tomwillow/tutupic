@@ -74,6 +74,23 @@ func migrate() error {
 			created_at INTEGER NOT NULL DEFAULT 0
 		)`,
 		`CREATE INDEX IF NOT EXISTS idx_tasks_status ON tasks(status, priority)`,
+		`CREATE TABLE IF NOT EXISTS dup_tasks (
+			id TEXT PRIMARY KEY,
+			sources_json TEXT NOT NULL DEFAULT '[]',
+			source_files_json TEXT NOT NULL DEFAULT '[]',
+			ordered_json TEXT NOT NULL DEFAULT '[]',
+			cursor INTEGER NOT NULL DEFAULT 0,
+			total INTEGER NOT NULL DEFAULT 0,
+			processed INTEGER NOT NULL DEFAULT 0,
+			skipped INTEGER NOT NULL DEFAULT 0,
+			groups_json TEXT NOT NULL DEFAULT '[]',
+			status TEXT NOT NULL DEFAULT 'queued',
+			elapsed_ms INTEGER NOT NULL DEFAULT 0,
+			error TEXT NOT NULL DEFAULT '',
+			created_at INTEGER NOT NULL DEFAULT 0,
+			finished_at INTEGER NOT NULL DEFAULT 0
+		)`,
+		`CREATE INDEX IF NOT EXISTS idx_dup_tasks_status ON dup_tasks(status, created_at)`,
 		`CREATE TABLE IF NOT EXISTS settings (
 			key TEXT PRIMARY KEY,
 			value TEXT NOT NULL

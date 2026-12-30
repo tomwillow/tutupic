@@ -1,5 +1,5 @@
 // 统一 API 封装。开发时 Vite 代理 /api 到服务器，生产同源。
-import type { DeleteOutcome, DuplicateKeepPolicy, DuplicateProgress } from './duplicate'
+import type { DeleteOutcome, DuplicateKeepPolicy, DuplicateProgress, DuplicateTaskSummary } from './duplicate'
 
 const BASE = ''
 
@@ -86,6 +86,11 @@ export const api = {
     req<DuplicateProgress>(`/api/duplicates/progress?scan_id=${encodeURIComponent(scanId)}`),
   duplicateCancel: (scanId: string) =>
     req<{ ok: boolean }>('/api/duplicates/cancel', {
+      method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ scan_id: scanId }),
+    }),
+  duplicateTasks: () => req<{ tasks: DuplicateTaskSummary[] }>('/api/duplicates/tasks'),
+  duplicateFinish: (scanId: string) =>
+    req<{ ok: boolean }>('/api/duplicates/finish', {
       method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ scan_id: scanId }),
     }),
 }

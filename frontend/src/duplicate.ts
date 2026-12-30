@@ -16,9 +16,11 @@ export interface DuplicateGroup {
   items: DuplicateItem[]
 }
 
+export type DuplicateTaskStatus = 'queued' | 'running' | 'done' | 'cancelled'
+
 export interface DuplicateProgress {
   scan_id: string
-  status: 'running' | 'done' | 'cancelled'
+  status: DuplicateTaskStatus
   total: number
   processed: number
   percent: number
@@ -87,7 +89,10 @@ export function formatSpeed(filesPerSec: number): string {
   return `${(filesPerSec || 0).toFixed(1)} 项/秒`
 }
 
-export function progressDisplay(p: DuplicateProgress) {
+export type ProgressFields = Pick<DuplicateProgress,
+  'status' | 'total' | 'processed' | 'percent' | 'speed' | 'elapsed' | 'eta' | 'skipped'>
+
+export function progressDisplay(p: ProgressFields) {
   return {
     countText: `${p.processed}/${p.total}`,
     percentText: `${Math.round(p.percent || 0)}%`,
@@ -96,6 +101,32 @@ export function progressDisplay(p: DuplicateProgress) {
     etaText: p.status === 'running' ? formatDuration(p.eta) : '--:--',
     skippedText: `跳过 ${p.skipped || 0} 个`,
   }
+}
+
+/** 任务列表中的一条扫描任务摘要（不含完整分组，完整结果按需从 progress 拉取）。 */
+export interface DuplicateTaskSummary extends ProgressFields {
+  scan_id: string
+  group_count: number
+  sources: string[]
+  created_at: number // unix ms
+  finished_at: number // unix ms
+  error: string
+}
+
+export function taskStatusText(t: DuplicateTaskSummary): string {
+  switch (t.status) {
+    case 'queued': return '排队中'
+    case 'running': return `扫描中 ${Math.round(t.percent || 0)}%`
+    case 'done': return t.group_count > 0 ? `已完成 · ${t.group_count} 组重复` : '已完成 · 无重复'
+    case 'cancelled': return t.group_count > 0 ? `已中止 · ${t.group_count} 组重复` : '已中止 · 无重复'
+  }
+}
+
+/** 任务来源摘要：单路径显示路径，多项显示「选中 N 项」。 */
+export function sourceSummary(sources: string[]): string {
+  if (!sources?.length) return '未知范围'
+  if (sources.length === 1) return sources[0]
+  return `选中 ${sources.length} 项`
 }
 
 export function cleanSummary(r: DuplicateCleanResult): string {

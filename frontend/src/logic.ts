@@ -43,7 +43,7 @@ export function groupByDate<T extends { taken_at: number }>(items: T[]): DateGro
 }
 
 export interface ViewState {
-  tab: 'photo' | 'file' | 'discover' | 'settings'
+  tab: 'photo' | 'file' | 'discover' | 'settings' | 'tasks'
   category: string
   dir: string
   view: string   // 查看器当前图片 path，空表示未打开
@@ -59,12 +59,15 @@ export const defaultState: ViewState = {
 export function parseState(search: string): ViewState {
   const q = new URLSearchParams(search)
   const tab = q.get('tab')
+  const validTab = tab === 'file' || tab === 'discover' || tab === 'settings' || tab === 'tasks' ? tab : 'photo'
+  const upload = q.get('upload') === '1'
   return {
-    tab: tab === 'file' || tab === 'discover' || tab === 'settings' ? tab : 'photo',
+    // 旧链接 ?upload=1 仍可直达上传抽屉，同时落到任务页（上传按钮现已归属任务页）
+    tab: upload && validTab === 'photo' ? 'tasks' : validTab,
     category: q.get('cat') || '全部',
     dir: q.get('dir') || '',
     view: q.get('view') || '',
-    upload: q.get('upload') === '1',
+    upload,
     trash: q.get('trash') === '1',
   }
 }

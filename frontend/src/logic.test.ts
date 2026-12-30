@@ -93,6 +93,11 @@ describe('URL state', () => {
     expect(q).toContain('view=')
     expect(parseState(q).view).toBe('2016/x.jpg')
   })
+  it('tasks 页可作为主内容 tab 往返', () => {
+    const s: ViewState = { ...defaultState, tab: 'tasks' }
+    expect(parseState(buildQuery(s))).toEqual(s)
+    expect(parseState('?tab=tasks').tab).toBe('tasks')
+  })
 })
 
 describe('visibleRange', () => {

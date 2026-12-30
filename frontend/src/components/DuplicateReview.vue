@@ -15,6 +15,7 @@ const props = defineProps<{
 }>()
 const emit = defineEmits<{
   done: [result: DeleteOutcome & { deletedPaths: string[] }]
+  finish: []
   cancel: []
 }>()
 
@@ -96,7 +97,7 @@ async function confirmClean() {
         <div class="dr-empty-icon">✅</div>
         <h3>没有重复组</h3>
         <p class="hint">未发现内容完全一致的重复文件。</p>
-        <button class="primary" @click="emit('cancel')">完成</button>
+        <button class="primary" @click="emit('finish')">完成</button>
       </div>
 
       <div v-else class="dr-groups">
@@ -127,7 +128,8 @@ async function confirmClean() {
       </div>
 
       <div v-if="localGroups.length" class="dr-actions">
-        <button @click="emit('cancel')">取消</button>
+        <button @click="emit('cancel')">稍后处理</button>
+        <button @click="emit('finish')">完成处理</button>
         <button class="danger dr-confirm" :disabled="deleting" @click="confirmClean">确认清理</button>
       </div>
     </div>

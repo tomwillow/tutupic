@@ -43,7 +43,9 @@ func main() {
 
 	s := scanner.New()
 	promoteCh := make(chan struct{}, 1)
-	srv := &api.Server{Scanner: s, PromoteCh: promoteCh}
+	srv := &api.Server{Scanner: s, PromoteCh: promoteCh, Duplicates: api.NewDuplicateManager()}
+	// 恢复上次未完成的重复扫描任务（queued / running），从检查点后台串行续跑
+	srv.Duplicates.Start()
 
 	// 启动即时入队缩略图任务：缓存文件已存在则直接补标状态、不再入队，避免重启时任务堆积
 	enqueue := func(a *db.Asset) {

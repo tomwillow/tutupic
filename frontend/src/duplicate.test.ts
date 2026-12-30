@@ -11,6 +11,9 @@ import {
   formatSpeed,
   progressDisplay,
   cleanSummary,
+  type DuplicateTaskSummary,
+  taskStatusText,
+  sourceSummary,
 } from './duplicate'
 
 function group(paths: string[], selectedFlags: boolean[], hash = 'h'): DuplicateGroup {
@@ -81,5 +84,33 @@ describe('重复文件清理纯逻辑', () => {
     expect(cleanSummary(ok)).toBe('已移入回收站 3 项')
     const partial: DuplicateCleanResult = { moved_to_trash: 2, succeeded: 2, failed: 1, failed_paths: ['x.jpg'] }
     expect(cleanSummary(partial)).toBe('已移入回收站 2 项，失败 1 项')
+  })
+
+  it('排队中进度展示', () => {
+    const p: DuplicateProgress = {
+      scan_id: 's1', status: 'queued', total: 10, processed: 0,
+      percent: 0, speed: 0, elapsed: 0, eta: 0, skipped: 0, groups: [],
+    }
+    expect(progressDisplay(p).etaText).toBe('--:--')
+    expect(progressDisplay(p).countText).toBe('0/10')
+  })
+
+  it('任务状态文案', () => {
+    const t = (status: DuplicateTaskSummary['status'], group_count = 0): DuplicateTaskSummary => ({
+      scan_id: '1', status, total: 10, processed: 0, percent: 0, speed: 0,
+      elapsed: 0, eta: 0, skipped: 0, group_count, sources: ['sel'],
+      created_at: 0, finished_at: 0, error: '',
+    })
+    expect(taskStatusText(t('queued'))).toBe('排队中')
+    expect(taskStatusText(t('running'))).toBe('扫描中 0%')
+    expect(taskStatusText(t('done', 3))).toBe('已完成 · 3 组重复')
+    expect(taskStatusText(t('done', 0))).toBe('已完成 · 无重复')
+    expect(taskStatusText(t('cancelled', 2))).toBe('已中止 · 2 组重复')
+  })
+
+  it('任务来源摘要', () => {
+    expect(sourceSummary([])).toBe('未知范围')
+    expect(sourceSummary(['a/b.jpg'])).toBe('a/b.jpg')
+    expect(sourceSummary(['sel', 'other'])).toBe('选中 2 项')
   })
 })

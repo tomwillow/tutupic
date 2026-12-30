@@ -2,7 +2,7 @@
 import { ref, onMounted, onUnmounted, watch } from 'vue'
 import { api, type Asset } from './api'
 import { parseState, buildQuery, type ViewState } from './logic'
-import type { DuplicateCleanResult, DuplicateGroup, DuplicateProgress } from './duplicate'
+import type { DuplicateCleanResult, DuplicateTaskSummary } from './duplicate'
 import Timeline from './components/Timeline.vue'
 import FileView from './components/FileView.vue'
 import SelectionBar from './components/SelectionBar.vue'
@@ -10,12 +10,14 @@ import Viewer from './components/Viewer.vue'
 import UploadPanel from './components/UploadPanel.vue'
 import TrashPanel from './components/TrashPanel.vue'
 import SettingsView from './components/SettingsView.vue'
+import TasksView from './components/TasksView.vue'
 import DuplicateScanDialog from './components/DuplicateScanDialog.vue'
 import DuplicateProgressDialog from './components/DuplicateProgressDialog.vue'
 import DuplicateReview from './components/DuplicateReview.vue'
 import DeleteProgressDialog from './components/DeleteProgressDialog.vue'
-import { toasts, toast } from './toast'
+import { toasts } from './toast'
 import { loadSettings, getDupDefaultKeep } from './composables/useSettings'
+import { useDuplicateTasks } from './composables/useDuplicateTasks'
 import { deleteProgress, stopDeleteProgress } from './composables/useAssetActions'
 
 // 从 URL 初始化（刷新可恢复 tab/分类/目录）
@@ -51,69 +53,30 @@ function onBarRename() {
   else if (tab.value === 'photo') timelineRef.value?.openRename()
 }
 
-// === 重复文件清理：选项对话框 → 进度轮询 → 处理页 ===
-const showDupOption = ref(false)
-const dupProgress = ref<DuplicateProgress | null>(null)
-const dupReview = ref<{ groups: DuplicateGroup[]; cancelled: boolean } | null>(null)
-let dupPoll: number | null = null
-
-function stopDupPoll() {
-  if (dupPoll !== null) {
-    clearInterval(dupPoll)
-    dupPoll = null
-  }
-}
-
+// === 重复文件扫描任务 ===
 function selectedPathsOfActiveView(): string[] {
   if (tab.value === 'file') return fileViewRef.value?.selectedPaths() ?? []
   if (tab.value === 'photo') return timelineRef.value?.selectedPaths() ?? []
   return []
 }
-
-async function startDuplicateScan() {
-  showDupOption.value = false
-  const paths = selectedPathsOfActiveView()
-  try {
-    const started = await api.duplicateScan(paths)
-    dupProgress.value = {
-      scan_id: started.scan_id, status: 'running', total: started.total,
-      processed: 0, percent: 0, speed: 0, elapsed: 0, eta: 0, skipped: 0, groups: [],
-    }
-    stopDupPoll()
-    dupPoll = window.setInterval(async () => {
-      if (!dupProgress.value) return
-      try {
-        const p = await api.duplicateProgress(dupProgress.value.scan_id)
-        dupProgress.value = p
-        if (p.status !== 'running') {
-          stopDupPoll()
-          dupReview.value = { groups: p.groups, cancelled: p.status === 'cancelled' }
-          dupProgress.value = null
-        }
-      } catch (e) {
-        stopDupPoll()
-        dupProgress.value = null
-        toast('扫描进度获取失败：' + (e instanceof Error ? e.message : String(e)))
-      }
-    }, 400)
-  } catch (e) {
-    toast('启动扫描失败：' + (e instanceof Error ? e.message : String(e)))
-  }
-}
-
-async function abortDuplicateScan() {
-  if (!dupProgress.value) return
-  try {
-    await api.duplicateCancel(dupProgress.value.scan_id)
-  } catch {
-    // 轮询仍会正常结束并带着已扫到的结果进入处理页
-  }
-}
-
+const dup = useDuplicateTasks({
+  getSelectedPaths: selectedPathsOfActiveView,
+  defaultPolicy: getDupDefaultKeep,
+  onCleaned: (paths) => {
+    if (tab.value === 'file') fileViewRef.value?.afterDuplicateClean(paths)
+    else if (tab.value === 'photo') timelineRef.value?.afterDuplicateClean(paths)
+  },
+})
 function onDupReviewDone(r: DuplicateCleanResult & { deletedPaths: string[] }) {
-  dupReview.value = null
-  if (tab.value === 'file') fileViewRef.value?.afterDuplicateClean(r.deletedPaths)
-  else if (tab.value === 'photo') timelineRef.value?.afterDuplicateClean(r.deletedPaths)
+  const id = dup.review.value?.scanId
+  if (id) void dup.finishTask(id, r.deletedPaths)
+}
+function onDupReviewFinish() {
+  const id = dup.review.value?.scanId
+  if (id) void dup.finishTask(id)
+}
+function onOpenTask(t: DuplicateTaskSummary) {
+  void dup.openTask(t)
 }
 
 // 全 UI 冻结：照片视图全选批量加载期间置 true，遮罩拦截所有点击。
@@ -232,7 +195,7 @@ function syncFromURL() {
   clearSelectionState()
 }
 
-// 进入设置页前记住来源 tab，返回时回到原处
+// 进入设置页/任务页前记住来源 tab，返回时回到原处
 const settingsFrom = ref<ViewState['tab']>('photo')
 function openSettings() {
   settingsFrom.value = tab.value === 'settings' ? 'photo' : tab.value
@@ -241,12 +204,25 @@ function openSettings() {
 function closeSettings() {
   tab.value = settingsFrom.value
 }
+const tasksFrom = ref<ViewState['tab']>('photo')
+function openTasks() {
+  tasksFrom.value = tab.value === 'tasks' ? 'photo' : tab.value
+  tab.value = 'tasks'
+  void dup.loadTasks()
+}
+function closeTasks() {
+  tab.value = tasksFrom.value
+}
 
 onMounted(() => {
   window.addEventListener('popstate', onPopState)
   loadSettings()
+  void dup.loadTasks()
 })
-onUnmounted(stopDupPoll)
+onUnmounted(() => {
+  window.removeEventListener('popstate', onPopState)
+  dup.dispose()
+})
 // 状态变化 → 写 URL（查看器/面板开关、tab、分类、目录）
 watch([tab, category, dir, viewerOpen, showUpload, showTrash], pushURL)
 watch(tab, () => clearSelectionState())
@@ -259,7 +235,9 @@ watch(tab, () => clearSelectionState())
       <div class="top-actions">
         <button @click="openSettings" title="设置">⚙</button>
         <button @click="showTrash = !showTrash" title="回收站">🗑</button>
-        <button @click="showUpload = !showUpload" class="primary">＋ 上传</button>
+        <button class="primary" title="任务列表" @click="openTasks">
+          📋 任务<span v-if="dup.tasks.value.length" class="task-badge">{{ dup.tasks.value.length }}</span>
+        </button>
       </div>
     </header>
 
@@ -270,6 +248,9 @@ watch(tab, () => clearSelectionState())
       <FileView v-else-if="tab === 'file'" ref="fileViewRef" @open="openViewer" :highlight="highlightPath"
                 :dir="dir" @dir-change="dir = $event" @view-photos="onViewPhotos"
                 @selection-change="onSelection" />
+      <TasksView v-else-if="tab === 'tasks'" :tasks="dup.tasks.value"
+                 @back="closeTasks" @upload="showUpload = true"
+                 @open="onOpenTask" @finish="dup.finishTask" />
       <SettingsView v-else-if="tab === 'settings'" @back="closeSettings" />
       <div v-else class="placeholder">
         <div class="placeholder-icon">🧭</div>
@@ -291,7 +272,7 @@ watch(tab, () => clearSelectionState())
     </nav>
     <!-- 公共选择态：替换底部 tabbar -->
     <SelectionBar v-else :count="selectionState.count" @move="onBarMove" @rename="onBarRename"
-                  @del="onBarDelete" @scan-duplicates="showDupOption = true" />
+                  @del="onBarDelete" @scan-duplicates="dup.showScanOption.value = true" />
 
     <!-- 全 UI 冻结遮罩：照片全选批量加载期间拦截所有点击（含顶栏） -->
     <div v-if="uiFrozen" class="freeze-mask" aria-hidden="true"></div>
@@ -306,11 +287,25 @@ watch(tab, () => clearSelectionState())
             @close="onViewerClosed" @deleted="onViewerDeleted" />
     <UploadPanel v-if="showUpload" @close="showUpload = false" />
     <TrashPanel v-if="showTrash" @close="showTrash = false" />
-    <DuplicateScanDialog v-if="showDupOption" @confirm="startDuplicateScan" @cancel="showDupOption = false" />
-    <DuplicateProgressDialog v-if="dupProgress" :progress="dupProgress" @abort="abortDuplicateScan" />
-    <DuplicateReview v-if="dupReview" :groups="dupReview.groups" :cancelled="dupReview.cancelled"
-                     :default-policy="getDupDefaultKeep()" @done="onDupReviewDone" @cancel="dupReview = null" />
+    <DuplicateScanDialog v-if="dup.showScanOption.value"
+                         @confirm="dup.startScan(false)" @background="dup.startScan(true)"
+                         @cancel="dup.showScanOption.value = false" />
+    <DuplicateProgressDialog v-if="dup.activeProgress.value" :progress="dup.activeProgress.value"
+                             @abort="dup.abortActive" @background="dup.sendToBackground" />
+    <DuplicateReview v-if="dup.review.value" :groups="dup.review.value.groups"
+                     :cancelled="dup.review.value.cancelled"
+                     :default-policy="getDupDefaultKeep()"
+                     @done="onDupReviewDone" @finish="onDupReviewFinish"
+                     @cancel="dup.review.value = null" />
     <DeleteProgressDialog v-if="deleteProgress" :progress="deleteProgress" :stopping="stopDeleteProgress"
                           @stop="stopDeleteProgress = true" />
   </div>
 </template>
+
+<style scoped>
+.task-badge {
+  display: inline-block; margin-left: 6px; padding: 0 6px; border-radius: 9px;
+  background: #c0392b; color: #fff; font-size: 11px; line-height: 18px; min-width: 18px;
+  text-align: center; vertical-align: middle;
+}
+</style>

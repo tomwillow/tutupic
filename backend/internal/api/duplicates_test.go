@@ -39,6 +39,8 @@ func setupDupTest(t *testing.T) (*Server, *gin.Engine, string) {
 	t.Cleanup(func() { config.C = old })
 
 	s := &Server{Duplicates: NewDuplicateManager()}
+	s.Duplicates.Start()
+	t.Cleanup(s.Duplicates.Stop)
 	return s, s.Router(), root
 }
 
@@ -86,7 +88,7 @@ func waitDupDone(t *testing.T, r *gin.Engine, scanID string) dupProgress {
 		if err := json.Unmarshal(w.Body.Bytes(), &p); err != nil {
 			t.Fatalf("decode progress: %v", err)
 		}
-		if p.Status != "running" {
+		if p.Status == "done" || p.Status == "cancelled" {
 			return p
 		}
 		time.Sleep(10 * time.Millisecond)
@@ -213,31 +215,6 @@ func TestDuplicateScanCancelKeepsPartialResults(t *testing.T) {
 	if a, _ := db.GetByPath("sel/a.jpg"); a.SHA256 == "" {
 		t.Error("已算出的 hash 必须写回 DB")
 	}
-}
-
-func TestDuplicateScanSingleActive(t *testing.T) {
-	s, r, root := setupDupTest(t)
-	addDupFile(t, root, "sel/a.jpg", "DUP")
-	entered := make(chan struct{})
-	release := make(chan struct{})
-	s.Duplicates.OnFile = func(rel string) {
-		select {
-		case <-entered:
-		default:
-			close(entered)
-		}
-		<-release
-	}
-	w1 := postJSON(r, "/api/duplicates/scan", map[string]interface{}{"paths": []string{"sel"}})
-	if w1.Code != 200 {
-		t.Fatalf("first scan HTTP %d", w1.Code)
-	}
-	<-entered
-	w2 := postJSON(r, "/api/duplicates/scan", map[string]interface{}{"paths": []string{"sel"}})
-	if w2.Code != 409 {
-		t.Fatalf("并发扫描应返回 409, got %d: %s", w2.Code, w2.Body.String())
-	}
-	close(release)
 }
 
 func deleteRunResult(t *testing.T, w *httptest.ResponseRecorder) struct {

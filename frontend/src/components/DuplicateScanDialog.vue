@@ -2,7 +2,7 @@
 // 重复文件扫描选项对话框：目前只有一项固定选项。
 import { onMounted, onUnmounted } from 'vue'
 
-const emit = defineEmits<{ confirm: []; cancel: [] }>()
+const emit = defineEmits<{ confirm: []; background: []; cancel: [] }>()
 
 function onKey(e: KeyboardEvent) {
   if (e.key === 'Escape') emit('cancel')
@@ -23,6 +23,7 @@ onUnmounted(() => window.removeEventListener('keydown', onKey))
       <div class="bulk-actions">
         <button @click="emit('cancel')">取消</button>
         <button class="primary" @click="emit('confirm')">确定</button>
+        <button @click="emit('background')">后台执行</button>
       </div>
     </div>
   </div>
