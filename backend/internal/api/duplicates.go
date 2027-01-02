@@ -609,6 +609,7 @@ func expandDupSources(paths []string) ([]string, error) {
 func buildOrdered(sources []string) []string {
 	ordered := []string{}
 	seen := map[string]bool{}
+	sizeCache := map[int64][]string{}
 	add := func(p string) {
 		if seen[p] {
 			return
@@ -623,15 +624,23 @@ func buildOrdered(sources []string) []string {
 		if err != nil {
 			continue
 		}
-		cands, err := db.AssetsBySize(fi.Size())
-		if err != nil {
-			continue
-		}
-		for _, a := range cands {
-			if !config.IsMedia(strings.ToLower(filepath.Ext(a.Path))) || db.IsExcludedPath(a.Path) {
-				continue
+		cands, ok := sizeCache[fi.Size()]
+		if !ok {
+			rows, err := db.AssetsBySize(fi.Size())
+			if err != nil {
+				cands = nil
+			} else {
+				cands = make([]string, 0, len(rows))
+				for _, a := range rows {
+					if config.IsMedia(strings.ToLower(filepath.Ext(a.Path))) && !db.IsExcludedPath(a.Path) {
+						cands = append(cands, a.Path)
+					}
+				}
 			}
-			add(a.Path)
+			sizeCache[fi.Size()] = cands
+		}
+		for _, p := range cands {
+			add(p)
 		}
 	}
 	return ordered

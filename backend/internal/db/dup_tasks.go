@@ -150,11 +150,13 @@ func PendingDupTasks() ([]DupTask, error) {
 }
 
 // SaveDupTaskCheckpoint 原子保存游标、已积累分组与统计。
+// ordered_json / source_files_json / total 在 InsertDupTask 时一次性写入，不再每批重写，
+// 避免大目录下每 10 个文件重复序列化整个扫描计划造成写放大。
 func SaveDupTaskCheckpoint(t *DupTask) error {
 	res, err := DB.Exec(`UPDATE dup_tasks SET
-		ordered_json=?, cursor=?, processed=?, skipped=?, groups_json=?,
+		cursor=?, processed=?, skipped=?, groups_json=?,
 		status=?, elapsed_ms=?, error=? WHERE id=?`,
-		marshalDupJSON(t.Ordered), t.Cursor, t.Processed, t.Skipped, marshalDupJSON(t.Groups),
+		t.Cursor, t.Processed, t.Skipped, marshalDupJSON(t.Groups),
 		t.Status, t.ElapsedMS, t.Error, t.ID)
 	if err != nil {
 		return err

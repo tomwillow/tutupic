@@ -64,6 +64,7 @@ func migrate() error {
 		)`,
 		`CREATE INDEX IF NOT EXISTS idx_assets_taken ON assets(taken_at)`,
 		`CREATE INDEX IF NOT EXISTS idx_assets_sha ON assets(sha256)`,
+		`CREATE INDEX IF NOT EXISTS idx_assets_size ON assets(size_bytes)`,
 		`CREATE TABLE IF NOT EXISTS tasks (
 			id INTEGER PRIMARY KEY AUTOINCREMENT,
 			type TEXT NOT NULL,

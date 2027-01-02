@@ -226,6 +226,41 @@ func TestSetAssetHash(t *testing.T) {
 	}
 }
 
+// buildOrdered 对每个选中文件按 size_bytes 查候选，缺少索引会退化成 O(N×全表) 扫描，
+// 大目录下导致 /api/duplicates/scan 阻塞数十秒。
+func TestAssetsSizeIndex(t *testing.T) {
+	openTestDB(t)
+	rows, err := DB.Query(`PRAGMA index_list(assets)`)
+	if err != nil {
+		t.Fatalf("index_list: %v", err)
+	}
+	defer rows.Close()
+	found := false
+	for rows.Next() {
+		var seq int
+		var name string
+		var unique, partial int
+		var origin string
+		if err := rows.Scan(&seq, &name, &unique, &origin, &partial); err != nil {
+			t.Fatalf("scan index_list: %v", err)
+		}
+		if name == "idx_assets_size" {
+			found = true
+			break
+		}
+	}
+	if !found {
+		t.Fatal("assets 缺少 idx_assets_size 索引：按 size_bytes 查询会全表扫描")
+	}
+	var col string
+	if err := DB.QueryRow(`PRAGMA index_info(idx_assets_size)`).Scan(new(int), new(int), &col); err != nil {
+		t.Fatalf("index_info: %v", err)
+	}
+	if col != "size_bytes" {
+		t.Fatalf("idx_assets_size 应建在 size_bytes 上，实际为 %q", col)
+	}
+}
+
 func TestIsExcludedPathCoversHiddenTrash(t *testing.T) {
 	for _, p := range []string{
 		".tutupic_trash",
