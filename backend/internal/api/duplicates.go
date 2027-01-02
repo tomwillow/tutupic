@@ -240,15 +240,23 @@ func visibleGroups(groups []dupGroup) []dupGroupResp {
 			continue
 		}
 		items := make([]dupItemResp, 0, len(g.Items))
+		hasSelected := false
 		hasOther := false
 		for _, it := range g.Items {
 			items = append(items, dupItemResp{
 				Path: it.Path, Size: it.Size, ThumbURL: it.ThumbURL,
 				Selected: it.Selected, Mtime: it.Mtime,
 			})
-			if !it.Selected {
+			if it.Selected {
+				hasSelected = true
+			} else {
 				hasOther = true
 			}
+		}
+		// 扫描计划包含全库同大小候选，用来查找「别处」的副本；
+		// 组内若没有任何原选中项，就是与本次任务无关的别人家的重复，不进入处理页。
+		if !hasSelected {
+			continue
 		}
 		out = append(out, dupGroupResp{Hash: g.Hash, HasOther: hasOther, Items: items})
 	}

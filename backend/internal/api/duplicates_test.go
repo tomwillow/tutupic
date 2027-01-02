@@ -327,3 +327,61 @@ func TestDuplicateDefaultKeepSetting(t *testing.T) {
 		t.Fatalf("非法值应返回 400, got %d", w.Code)
 	}
 }
+
+// 扫描结果只应包含与「原选中项」有关的重复组：
+// 同大小候选里两个都未被选中的文件彼此重复，与本次任务无关，不能出现在处理页。
+func TestDuplicateScanExcludesUnrelatedGroups(t *testing.T) {
+	_, r, root := setupDupTest(t)
+	pad := func(s string) string { return s + strings.Repeat("x", 40-len(s)) }
+	addDupFile(t, root, "sel/unique.jpg", pad("UNIQUE-AAA"))
+	addDupFile(t, root, "elsewhere/p1.jpg", pad("UNRELATED-BBB"))
+	addDupFile(t, root, "elsewhere/p2.jpg", pad("UNRELATED-BBB"))
+	addDupFile(t, root, "sel/hit.jpg", pad("MATCH-CCC"))
+	addDupFile(t, root, "elsewhere/hit.jpg", pad("MATCH-CCC"))
+
+	progress := waitDupStatus(t, r, startDupScan(t, r, []string{"sel"}))
+	if progress.Status != "done" {
+		t.Fatalf("status = %s, want done", progress.Status)
+	}
+	if len(progress.Groups) != 1 {
+		t.Fatalf("重复组数 = %d, want 1; groups=%+v", len(progress.Groups), progress.Groups)
+	}
+	for _, it := range progress.Groups[0].Items {
+		if !strings.Contains(it.Path, "hit.jpg") {
+			t.Errorf("出现了无关路径 %s", it.Path)
+		}
+	}
+	// tasks 列表的 group_count 与进度结果保持一致
+	tw := httptest.NewRecorder()
+	r.ServeHTTP(tw, httptest.NewRequest("GET", "/api/duplicates/tasks", nil))
+	var list struct {
+		Tasks []struct {
+			GroupCount int `json:"group_count"`
+		} `json:"tasks"`
+	}
+	_ = json.Unmarshal(tw.Body.Bytes(), &list)
+	if len(list.Tasks) != 1 || list.Tasks[0].GroupCount != 1 {
+		t.Fatalf("任务列表组数异常: %+v", list.Tasks)
+	}
+}
+
+func TestVisibleGroupsKeepsSelectedOnlyAndMixedGroups(t *testing.T) {
+	got := visibleGroups([]dupGroup{
+		{Hash: "other", Items: []dupItem{
+			{Path: "a/x.jpg"}, {Path: "b/y.jpg"},
+		}},
+		{Hash: "mixed", Items: []dupItem{
+			{Path: "sel/m.jpg", Selected: true}, {Path: "b/m.jpg"},
+		}},
+		{Hash: "selected-only", Items: []dupItem{
+			{Path: "sel/s1.jpg", Selected: true}, {Path: "sel/s2.jpg", Selected: true},
+		}},
+		{Hash: "single", Items: []dupItem{{Path: "sel/z.jpg", Selected: true}}},
+	})
+	if len(got) != 2 || got[0].Hash != "mixed" || got[1].Hash != "selected-only" {
+		t.Fatalf("可见组异常: %+v", got)
+	}
+	if !got[0].HasOther || got[1].HasOther {
+		t.Fatalf("has_other 判定异常: %+v", got)
+	}
+}
